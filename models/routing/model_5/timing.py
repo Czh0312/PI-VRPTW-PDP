@@ -18,7 +18,7 @@ def close_schedule(problem, count, result):
     policy, step = fixed.operating_policy, child.calendar_decision_step
     minimum = -(-child.options['min_phase_ticks'] // step)*step
 
-    if all(problem.cost_profile.rates[f'{layer}_work_cost_per_minute'] == 0 for layer in ('e1', 'e2')):
+    if not problem.cost_profile.charges_work:
         # Preserve return eligibility at every earlier cutoff. For the final
         # round, the earliest cutoff includes all remaining E2 unloads and E1 deliveries.
         raw = earliest_trip_schedule(fixed, result)

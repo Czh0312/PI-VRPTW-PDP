@@ -23,8 +23,7 @@ def finish_result(problem, result, *, solver_module=None):
     if mode == 'single_batch' and result.get('audit', {}).get('valid'):
         cost = getattr(problem, 'cost_objective', False)
         # The earliest schedule preserves the objective when time carries no fee.
-        if not cost or all(problem.cost_profile.rates[f'{layer}_work_cost_per_minute'] == 0
-                           for layer in ('e1', 'e2')):
+        if not cost or not problem.cost_profile.charges_work:
             from models.common.cycle.timing import normalize_schedule
             result = normalize_schedule(problem, result)
     result['batch_mode'] = mode

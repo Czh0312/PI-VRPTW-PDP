@@ -1,6 +1,5 @@
 """Route topology, physical vehicle order, and optional container-wait links."""
 from dataclasses import dataclass, field
-from copy import deepcopy
 
 
 @dataclass
@@ -15,9 +14,15 @@ class Route:
 class State:
     routes: dict = field(default_factory=lambda: dict(e1=[], e2=[]))
     reuse: list = field(default_factory=list)
+    # Only the first decode of an imported timetable uses its loading floors.
+    initial_loads: dict = field(default_factory=dict)
 
     def copy(self):
-        return deepcopy(self)
+        # Actions and reuse links are immutable pairs. Copy all mutable lists,
+        # including the order of the stops inside each truck visit.
+        routes = {layer: [Route(r.layer, r.base, r.vehicle, r.actions.copy()) for r in rows]
+                  for layer, rows in self.routes.items()}
+        return State(routes, self.reuse.copy(), self.initial_loads.copy())
 
 
 def groups(problem, route):

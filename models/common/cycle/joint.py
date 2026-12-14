@@ -9,6 +9,7 @@ from tools.configuration.loader import load_json
 from models.common.cycle.instance import MultiBatchInstance
 from models.common.cycle.policy import integer
 from models.common.cycle.state import empty_result
+from models.common.period_cost import same_period_cost
 
 STRATEGY = 'joint_batch_cost_v1'
 
@@ -299,7 +300,7 @@ def _audit_joint_solution(problem, result, repeat, *, physical=None):
         claimed = result.get('info', {}).get('objective')
         if claimed is None or not math.isfinite(claimed) or not math.isclose(claimed, cost['total'], rel_tol=1e-7, abs_tol=1e-6):
             errors.append(dict(code='COST_OBJECTIVE_MISMATCH'))
-        if result.get('cost_components') != cost['components'] or result.get('cost') != cost:
+        if result.get('cost_components') != cost['components'] or not same_period_cost(result.get('cost'), cost):
             errors.append(dict(code='COST_COMPONENT_MISMATCH'))
         if (result.get('economic_profile_hash') != problem.cost_profile.hash
                 or result.get('evidence_hash') != problem.cost_profile.evidence_hash):

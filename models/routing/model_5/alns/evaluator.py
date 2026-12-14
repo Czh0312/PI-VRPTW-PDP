@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from models.common.cycle.joint import lift_result
 from models.common.cycle.audit import audit_solution
+from models.common.dispatch import delay_departures as _delay_departures
 
 from collections import OrderedDict, defaultdict
 from models.routing.model_5.alns.state import state_key
@@ -362,20 +363,6 @@ def initial_state(problem, rng, randomized=False):
     from models.routing.model_5.alns.construction import initial_state as construct
 
     return construct(problem, rng, randomized=randomized)
-
-
-def _delay_departures(problem, result):
-    """Move pre-service waiting to the satellite, preserving every event/end.
-
-    A later departure cannot reduce supply or vehicle readiness. All customer
-    starts, returns, cutoff bins and clean releases remain fixed. This removes
-    avoidable paid route time without changing the causal task graph.
-    """
-    for trip in result["e2_trips"]:
-        first = trip["events"][0]
-        customer = problem.order_map[first["order_id"]].customer
-        latest = first["start"] - problem.travel(trip["satellite_id"], customer)
-        trip["departure"] = max(trip["departure"], latest)
 
 
 def _required_pool(problem, raw):

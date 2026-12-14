@@ -33,7 +33,18 @@ def test_cached_loads_match_uncached_complete_decoder(model, seed):
     assert uncached.load_summary is None
 
 
-def test_aggregate_preserves_floating_addition_order_and_distinct_task_kinds():
+def test_aggregate_preserves_floating_addition_order_and_distinct_task_kinds(monkeypatch):
+    from models.routing.model_3.alns.performance import single_batch_cache
+
+    # Compensated summation can give identical totals in either order.
+    # Check the actual operands without relying on a rounding error.
+    operands = []
+
+    def recorded_sum(values):
+        operands.append(tuple(values))
+        return sum(operands[-1])
+
+    monkeypatch.setattr(single_batch_cache, 'sum', recorded_sum, raising=False)
     base = tiny_problem(3, 1)
     orders = [replace(o, goods_weight=1e16 if i == 0 else 0)
               for i, o in enumerate(base.orders)]
@@ -42,14 +53,16 @@ def test_aggregate_preserves_floating_addition_order_and_distinct_task_kinds():
     forward = tuple((o.id, 'd') for o in orders)
     backward = forward[::-1]
     for sequence in (forward, backward, forward+forward[:1], tuple((o.id, 'p') for o in orders)):
+        operands.clear()
         batches, weight, volume = memo.load_summary(sequence)
+        assert operands[0] == tuple(p.task(o, k)[1] for o, k in sequence if k == 'd')
         assert batches == {p.order_map[o].batch for o, k in sequence if k == 'd'}
         assert weight == sum(p.task(o, k)[1] for o, k in sequence if k == 'd')
         assert volume == sum(p.task(o, k)[2] for o, k in sequence if k == 'd')
         assert memo.load_summary.cache_info().currsize <= 2
         with pytest.raises(AttributeError):
             batches.add('corrupt')
-    assert memo.load_summary(forward)[1] != memo.load_summary(backward)[1]
+    assert memo.load_summary.cache_info().misses == 4
 
 
 def _outcome(call):

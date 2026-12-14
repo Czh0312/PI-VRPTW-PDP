@@ -9,6 +9,7 @@ from zipfile import ZipFile
 from models.common.cycle import load_instance
 from models.common.cycle.audit import audit_solution
 from models.common.no_batch import audit_solution as audit_no_batch, load_instance as load_no_batch
+from models.common.period_cost import same_period_cost
 from tools.configuration.loader import load_routing_case
 from tools.data.build_jakarta import ROOT, csv_bytes
 
@@ -41,7 +42,9 @@ def replay():
                 if (boxes['issued'] != int(case['customer_count']) or boxes['returned_to_depot'] != returned
                         or checked['periodic_replay']['cycles'] != 2 or cost['currency'] != 'CNY'
                         or result['economic_profile_hash'] != problem.cost_profile.hash
-                        or result['cost'] != cost or not isclose(result['info']['objective'], cost['total'])):
+                        or result['cost_components'] != cost['components']
+                        or not same_period_cost(result['cost'], cost)
+                        or not isclose(result['info']['objective'], cost['total'])):
                     raise ValueError(f'Box balance or monetary objective differs: {name}')
                 rows.append(dict(case_id=case['base_case_id'], model=model, solver=result['solver'],
                                  seed=run['seed'], time_budget_s=run['time_budget_s'], status=result['info']['status'],

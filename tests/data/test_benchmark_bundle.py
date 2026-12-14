@@ -29,13 +29,14 @@ def test_bundle_reruns_after_external_dataset_is_removed(tmp_path):
     output = tmp_path / 'original'
     original = run_benchmark([
         '--dataset', str(dataset), '--models', '1', '--cases', 'S01', '--solver', 'alns',
-        '--seconds', '1', '--output', str(output), '--replay-bundle',
+        '--seconds', '1', '--output', str(output), '--replay-bundle', '--fixed-work-window',
     ])
     assert len(original) == 1 and original[0]['periodic_replay']
     shutil.rmtree(inputs)
 
     restored = tmp_path / 'restored'
     metadata = restore_bundle(output / 'replay.zip', restored)
+    assert '--fixed-work-window' in metadata['arguments']
     assert 'workspace/experiments/runs/run_current_benchmark.py' in metadata['files']
     assert 'workspace/pyproject.toml' in metadata['files']
     assert metadata['environment']['python']

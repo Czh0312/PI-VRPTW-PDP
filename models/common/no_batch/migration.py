@@ -25,8 +25,10 @@ def migrate_cycle_result(source, result, *, options=None):
     names={x.name for x in fields(NoBatchPolicy)}-{'repeat_interval','policy_version','terminal_policy'}
     policy=NoBatchPolicy(**{name:getattr(p,name) for name in names},
                          repeat_interval=p.repeat_interval or 1440*60//p.time_tick_seconds)
+    profile = getattr(source, 'cost_profile', None)
     problem=NoBatchInstance(fixed.network,fixed.orders,policy,options,
-                            no_work_window=p.consolidated_handoff or p.repeat_interval is not None)
+                            no_work_window=p.consolidated_handoff or p.repeat_interval is not None,
+                            economic_config=profile.config if profile is not None else None)
     new=dict(schema_version=3,model=6,policy_version=VERSION,batch_mode='no_batch',time_unit='ticks',
              e1_trips=[],e2_trips=[],source_model=source.model_number,
              source_container_pool=p.container_pool_size)

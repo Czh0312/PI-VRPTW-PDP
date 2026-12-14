@@ -1,5 +1,8 @@
 """Independent initial topologies with several consolidation time scales."""
 from collections import defaultdict
+import time
+from .consolidation import consolidated_states
+from .replenishment import replenishment_states
 from .state import Route, State, capacity_ok, route_distance
 
 
@@ -25,7 +28,15 @@ def local_windows_ok(problem,route):
     return t+problem.travel(site,route.base)+p.e2_return_unload_time<=p.cycle_end
 
 
-def initial_states(problem):
+def initial_states(problem, deadline=None):
+    yield from consolidated_states(problem)
+    yield from replenishment_states(problem, deadline)
+    if deadline is None or time.perf_counter() < deadline:
+        yield from split_states(problem)
+
+
+def split_states(problem):
+    """Alternative dispatch spans, including split supply for tight pools."""
     p,f=problem.operating_policy,problem.fleet
     for span in (0,60,180,100000):
         for delivery_first in (False,True):

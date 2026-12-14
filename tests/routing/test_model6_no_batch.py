@@ -92,6 +92,23 @@ def test_boxes_are_reserved_at_loading_start_not_departure():
     assert 'POOL_LIMIT' in codes(audit_solution(p.with_options(pool_max=1),r))
 
 
+def test_paid_mixed_trip_moves_its_issue_time_with_the_pickup_first_departure():
+    base = tiny(objective='total_cost')
+    paid = NoBatchInstance(base.network, base.orders, base.operating_policy, base.options,
+                           economic_config={**base.cost_profile.config, 'e1_work_cost_per_minute': 1})
+    state = hand_state()
+    state.routes['e1'] = [Route('e1', 'D', 0, actions) for actions in (
+        [('a', 'd')], [('a', 'p'), ('b', 'd')], [('b', 'p')])]
+    state.reuse = []
+    earliest, retimed = evaluate(base, state), evaluate(paid, state)
+    old, new = (v['result']['e1_trips'][1] for v in (earliest, retimed))
+    assert old['events'] == new['events'] and old['return_complete'] == new['return_complete']
+    assert earliest['issue']['b'] == 6
+    assert retimed['issue']['b'] == new['loading_start'] == 15
+    assert new['departure'] == 17 and new['events'][0]['start'] == 18
+    assert retimed['result']['audit']['periodic_replay']['valid']
+
+
 def test_empty_available_only_after_small_vehicle_unloading():
     p=tiny();r=hand_result(p)
     r['e1_trips'][0]['events'][1]['start']=r['e2_trips'][0]['return_complete']-1

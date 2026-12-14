@@ -4,6 +4,8 @@
 | --- | --- |
 | 当前六模型单例 | `main.py route --case S03 --model N` |
 | 按规模或编号批量运行 | `experiments.runs.run_current_benchmark --models 3 4 5 6 --sizes small --solver alns --seconds 10` |
+| 雅加达 M6 分次回收与紧箱池验证 | `experiments.analysis.jakarta_tight` · [报告](../output/experiments/jakarta_tight_20261214/report.md) |
+| 雅加达 M5、M6 箱池与时限对照 | `experiments.runs.run_jakarta_pool` · `experiments.analysis.jakarta_pool` |
 | 单批四模型经济对照 | `main.py compare-single-batch` |
 | 固定箱池方案扫描 | `main.py compare --case S03 --model N`，N 为 1–4 |
 | 当前算例 ALNS 诊断 | `experiments.runs.profile_alns_evaluation` |
@@ -11,6 +13,70 @@
 | 模型 5 路线库与精确求解研究 | `experiments/runs/` 中的 `model5_*` 与相关脚本 |
 
 实验预算、种子和证明范围随结果保存。新实验默认从 `basetest` 读取算例编号对应的 CSV 表和规模配置。旧实验按原有配置与编号阅读和复跑。[基础算例](../data/basetest/README.md) · [旧脚本](../archive/experiments/pre_renumbering_20261113/README.md) · [历史结果](../output/history/pre_renumbering_20261113/README.md)
+
+六模型需要相同营业窗口时，批跑加 `--fixed-work-window`。此设置随 `--replay-bundle` 保存。模拟基准使用 08:00–21:00，雅加达使用 07:00 至次日 07:00。省略时保留各模型原有作业边界。固定窗口仍允许 M5 优化批次数和分界，M6 仍按连续时间调度。
+
+```sh
+.venv/bin/python -m experiments.runs.run_current_benchmark --models 1 2 3 4 5 6 \
+  --cases S01 --solver alns --seconds 5 --fixed-work-window
+```
+
+## 雅加达箱池规模与求解时限
+
+[雅加达 720 次冷启动与 30 次补测的结果及成本分析](../output/experiments/jakarta_pool_20261214/report.md)
+
+先在新的本地目录独立冷启动，再从原始清单复核每一份方案。默认用 6 个并行进程轮换 M5、M6 的启动顺序，共运行 15 个算例、3 个种子、4 个上限、2 个时限、2 个模型，合计 720 次。若只试跑一个算例，可在第一条命令后加 `--cases CS1_020 --seeds 42`。绘图脚本需要本机有可用中文字体。
+
+```sh
+.venv/bin/python -m experiments.runs.run_jakarta_pool \
+  --caps 100 80 60 50 --budgets 5 20 --seeds 42 17 97 \
+  --output output/current/jakarta_pool/raw
+.venv/bin/python -m experiments.analysis.jakarta_pool output/current/jakarta_pool/raw \
+  --output output/current/jakarta_pool/tables
+.venv/bin/python -m experiments.analysis.plot_jakarta_pool output/current/jakarta_pool/tables/runs.csv \
+  --seconds 20 --output output/current/jakarta_pool/tradeoff.png
+```
+
+20 单、11 箱的 30 次补测仅跑 20 秒，写入单独目录，保持四档对照的样本不变。
+
+```sh
+.venv/bin/python -m experiments.runs.run_jakarta_pool --budgets 20 --caps 55 \
+  --cases CS1_020 CS2_020 CS3_020 CS4_020 CS5_020 --seeds 42 17 97 \
+  --output output/current/jakarta_pool/extra11
+.venv/bin/python -m experiments.analysis.jakarta_pool output/current/jakarta_pool/extra11 \
+  --output output/current/jakarta_pool/eleven_boxes
+```
+
+上限按订单数 Q 乘给定百分比向上取整。按实际方案的最大未洗净领用量核实最小实体箱数 N，统计日内复用箱次 Q−N、复用率 (Q−N)/Q 与每箱平均使用次数 Q/N。限时未找到方案的记录保留在可行解覆盖率分母中，成本字段为空。各组方案单独重放两个周期，复核时使用与运行清单中哈希匹配的源码和算例。程序保留原始输入和清单，不在每一组下重复拷贝源码。
+
+`paired.csv` 给出同一算例、种子、上限和时限下的两模型对照。`summary.csv` 同时列出双方实际用箱数相等时的成本差异。`pool_effects.csv` 以同一模型的 100% 上限为参照。`fixed_panel.csv` 仅含该模型在所有上限和预算下均有解的算例与种子。`time_effects.csv` 分开比较求解覆盖率和已找到方案的成本变化。
+
+`best_compatible.csv` 中的 `direct_*` 是在指定箱池上限下多次冷启动的最好结果。其余方案列还允许选用同一模型、算例和时限下从其他上限找到的方案，在目标上限下重新审计。该表用于查看已知成本上界，不能当成单次冷启动成绩。
+
+## 分次回收与紧箱池对照
+
+从项目根目录运行。前两组包含 20 单 11 箱和 50 单 30、25、40 箱，第三组为 20 单 12 箱参照。每档在同一算例和种子下分别冷启动 M5、M6，默认种子为 42、17、97。输出请用新的目录。
+
+```sh
+trial=output/current/jakarta_tight
+original=output/experiments/jakarta_pool_20261214
+.venv/bin/python -m experiments.runs.run_jakarta_pool --budgets 20 --caps 55 \
+  --cases CS1_020 CS2_020 CS3_020 CS4_020 CS5_020 --output "$trial/medium"
+.venv/bin/python -m experiments.runs.run_jakarta_pool --budgets 20 --caps 60 50 80 \
+  --cases CS1_050 CS2_050 CS3_050 CS4_050 CS5_050 --output "$trial/large"
+.venv/bin/python -m experiments.runs.run_jakarta_pool --budgets 20 --caps 60 \
+  --cases CS1_020 CS2_020 CS3_020 CS4_020 CS5_020 --output "$trial/twelve"
+.venv/bin/python -m experiments.analysis.jakarta_tight "$trial/medium" "$trial/large" \
+  --reference "$original/runs.csv" "$original/eleven_boxes/runs.csv" \
+  --intermediate output/experiments/jakarta_tight_20261214/intermediate.csv \
+  --output "$trial/tables"
+.venv/bin/python -m experiments.analysis.jakarta_tight "$trial/twelve" \
+  --reference "$original/runs.csv" --output "$trial/tables/twelve_boxes"
+.venv/bin/python -m experiments.analysis.plot_jakarta_tight "$trial/tables/paired.csv" \
+  --output "$trial/tight.png"
+```
+
+分析程序重放新运行，按算例、订单数、种子、秒数和上限匹配已复核的原版 M6。可选参数 `--intermediate` 还可读入分次补箱已启用、连续缺箱修复尚未启用时的对照数据。M5 的费用只取本轮同预算运行。正降幅表示最终版 M6 更低。成本比较只计双方都有解的配对。逐时点的洗净入库、装车领用和剩余清洁库存见 `clean_events.csv`。
 
 ## 保存与复跑当前基准
 

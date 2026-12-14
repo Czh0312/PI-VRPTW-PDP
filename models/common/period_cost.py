@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import math
 
 from tools.configuration.loader import BENCHMARK_ROOT, DATASET_ECONOMIC_FILENAME, load_json
 from models.common.cycle.policy import nonnegative, integer
@@ -129,6 +130,10 @@ class JointCostProfile:
         values['container_wear'] = total*self.wear_cost_per_use
         return values
 
+    @property
+    def charges_work(self):
+        return self.rates['e1_work_cost_per_minute'] > 0 or self.rates['e2_work_cost_per_minute'] > 0
+
     def period_components(self, *, distances, working_minutes, vehicles, trips,
                           pool, issued, returned, reusable=True):
         """Use the same rates for audited quantities and linear solver expressions."""
@@ -164,6 +169,20 @@ class JointCostProfile:
                     work_time_basis=self.config['work_time_basis'], economic_profile_hash=self.hash,
                     evidence_hash=self.evidence_hash,
                     limitation='Occupied route time excludes inter-trip idle payroll; investment is separate.')
+
+
+def same_period_cost(saved, current):
+    """Keep components and metadata exact, tolerating only sum roundoff.
+
+    Python versions can sum the same nonnegative components differently.
+    Allow at most one unit in the last place per addition in the total.
+    """
+    if not isinstance(saved, dict) or type(saved.get('total')) not in (int, float):
+        return False
+    total = current['total']
+    tolerance = len(current['components']) * math.ulp(total)
+    return (abs(saved['total'] - total) <= tolerance
+            and {**saved, 'total': total} == current)
 
 
 def _hash(value):

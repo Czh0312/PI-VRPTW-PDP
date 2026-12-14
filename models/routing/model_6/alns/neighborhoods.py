@@ -1,16 +1,125 @@
 """Order destroy/repair and route/reuse neighborhoods for M6."""
-from .state import Route, capacity_ok, route_distance
-from .construction import priority, local_windows_ok
+from collections import defaultdict
 import time
+
+from .state import Route, capacity_ok, groups, route_distance
+from .construction import priority, local_windows_ok
 
 
 DESTROY = ('random_orders','related_orders','peak_orders','route_orders')
 REPAIR = ('greedy','regret2','randomized')
 
 
+def truck_blocks(problem, state, value, rng):
+    """Reorder complete satellite visits without breaking grouped handoffs."""
+    rows = state.routes['e1']
+    index = rng.randrange(len(rows))
+    blocks = [[(oid, kind) for oid in ids] for _, kind, ids in groups(problem, rows[index])]
+    if len(blocks) < 2:
+        return None
+    i, j = rng.sample(range(len(blocks)), 2)
+    if rng.random() < .5:
+        blocks.insert(j, blocks.pop(i))
+    else:
+        left, right = sorted((i, j))
+        blocks[left:right+1] = reversed(blocks[left:right+1])
+    new = state.copy()
+    new.routes['e1'][index].actions = [a for block in blocks for a in block]
+    return new
+
+
+def paired_swap(problem, state, value, rng):
+    """Swap both customer visits together at a common satellite."""
+    a = rng.choice(problem.orders)
+    peers = [b for b in problem.orders if b.satellite == a.satellite and b.id != a.id
+             and a.delivery_window[0] <= b.delivery_window[1]
+             and b.delivery_window[0] <= a.delivery_window[1]]
+    if not peers:
+        return None
+    b = rng.choice(peers)
+    swap = {a.id: b.id, b.id: a.id}
+    new = state.copy()
+    for r in new.routes['e2']:
+        if r.base == a.satellite and any(oid in swap for oid, _ in r.actions):
+            r.actions = [(swap.get(oid, oid), k) for oid, k in r.actions]
+            if not capacity_ok(problem, r) or not local_windows_ok(problem, r):
+                return None
+    return new
+
+
+def local_exchange(problem, state, value, rng):
+    """Recombine nearby E2 trips at one satellite, keeping E1 intact."""
+    rows = state.routes['e2']
+    i = rng.randrange(len(rows))
+    a = rows[i]
+    peers = [j for j, r in enumerate(rows) if r.base == a.base and i != j]
+    if not peers:
+        return None
+    trips = value['result']['e2_trips']
+    peers.sort(key=lambda j: abs(trips[i]['departure'] - trips[j]['departure']))
+    j = rng.choice(peers[:4])
+    new = state.copy()
+    source, target = (new.routes['e2'][k] for k in (i, j))
+    mode = rng.choice(('swap', 'move', 'join', 'reverse'))
+    if mode == 'swap':
+        k, l = rng.randrange(len(source.actions)), rng.randrange(len(target.actions))
+        source.actions[k], target.actions[l] = target.actions[l], source.actions[k]
+    elif mode == 'move':
+        action = source.actions.pop(rng.randrange(len(source.actions)))
+        target.actions.insert(rng.randrange(len(target.actions)+1), action)
+    elif mode == 'join':
+        target.actions = source.actions + target.actions
+        source.actions = []
+    elif len(source.actions) > 1:
+        source.actions.reverse()
+    else:
+        return None
+    if not source.actions:
+        new.routes['e2'].pop(i)
+    for route in (source, target):
+        if route.actions and (not capacity_ok(problem, route) or not local_windows_ok(problem, route)):
+            return None
+    return new
+
+
+def compact_fleet(problem, state, value, rng):
+    """Try first-fit vehicle reuse on non-overlapping, already timed trips."""
+    p = problem.operating_policy
+    new = state.copy()
+    changed = False
+    for layer in ('e1', 'e2'):
+        rows = new.routes[layer]
+        trips = value['result'][layer+'_trips']
+        turn = p.e1_turnaround_time if layer == 'e1' else p.e2_turnaround_time
+        limit = problem.e1_max_trips if layer == 'e1' else p.e2_max_trips_per_vehicle
+        fleet = problem.fleet.e1_count if layer == 'e1' else problem.fleet.e2_per_sat_count
+        free, counts = defaultdict(lambda: p.cycle_start), defaultdict(int)
+        order = sorted(range(len(rows)), key=lambda i: trips[i]['loading_start'])
+        for i in order:
+            r = rows[i]
+            for v in range(fleet):
+                key = (r.base, v)
+                if counts[key] < limit and free[key] <= trips[i]['loading_start']:
+                    free[key] = trips[i]['return_complete'] + turn
+                    counts[key] += 1
+                    changed |= r.vehicle != v
+                    r.vehicle = v
+                    break
+            else:
+                return None
+        new.routes[layer] = [rows[i] for i in order]
+    return new if changed else None
+
+
+FOCUSED = {op.__name__: op for op in (truck_blocks, local_exchange, paired_swap, compact_fleet)}
+
+
 def destroy(problem,state,value,name,rng):
     ids=list(problem.order_map)
-    count=min(len(ids),max(1,rng.randint(1,max(1,len(ids)//3))))
+    # Each order needs four insertions. Regret repair revisits every pending
+    # action, so a whole consolidated truck can otherwise consume the budget.
+    limit = min(4, max(1, len(ids)//3))
+    count = rng.randint(1, limit)
     if name=='related_orders':
         anchor=problem.order_map[rng.choice(ids)]
         ids.sort(key=lambda oid:(problem.order_map[oid].satellite!=anchor.satellite,
@@ -21,7 +130,9 @@ def destroy(problem,state,value,name,rng):
     elif name=='route_orders':
         routes=state.routes[rng.choice(('e1','e2'))]
         if routes:
-            selected={a for a,k in rng.choice(routes).actions}
+            selected=list(dict.fromkeys(a for a,k in rng.choice(routes).actions))
+            if len(selected) > limit:
+                selected = rng.sample(selected, limit)
             ids=[a for a in ids if a in selected]+[a for a in ids if a not in selected]
             count=max(count,len(selected))
     else:rng.shuffle(ids)
@@ -33,10 +144,35 @@ def destroy(problem,state,value,name,rng):
     return new,removed
 
 
+def _ordered(actions, oid):
+    """On a mixed trip, delivery must precede collection of the same box."""
+    return (oid, 'd') not in actions or (oid, 'p') not in actions or (
+        actions.index((oid, 'd')) < actions.index((oid, 'p')))
+
+
 def insertion_options(problem,state,layer,action,rng,deadline=None):
     rows=state.routes[layer];o=problem.order_map[action[0]]
     base=problem.depot if layer=='e1' else o.satellite
     proposals=[]
+    if layer == 'e1' and problem.pool_max >= problem.total and problem.objective_mode != 'min_pool':
+        # One placement per matching visit. Box identities within the same
+        # handoff have identical time, mileage and service cost.
+        for i, r in enumerate(rows):
+            if deadline is not None and time.perf_counter() >= deadline:
+                return []
+            offset = 0
+            for site, kind, ids in groups(problem, r):
+                j = offset
+                offset += len(ids)
+                if kind != action[1] or site != o.satellite:
+                    continue
+                acts = r.actions[:j] + [action] + r.actions[j:]
+                if not _ordered(acts, action[0]):
+                    continue
+                if capacity_ok(problem, Route(layer, base, r.vehicle, acts)):
+                    proposals.append((0., ('insert', i, j, r.vehicle)))
+        if proposals:
+            return proposals
     for i,r in enumerate(rows):
         if deadline is not None and time.perf_counter()>=deadline:return []
         if r.base!=base:continue
@@ -44,7 +180,7 @@ def insertion_options(problem,state,layer,action,rng,deadline=None):
         oldspan=max(priority(problem,layer,a) for a in r.actions)-min(priority(problem,layer,a) for a in r.actions)
         for j in range(len(r.actions)+1):
             acts=r.actions[:j]+[action]+r.actions[j:]
-            if (action[0],'d') in acts and (action[0],'p') in acts and acts.index((action[0],'p'))<acts.index((action[0],'d')):continue
+            if not _ordered(acts, action[0]):continue
             rr=Route(layer,base,r.vehicle,acts)
             if not capacity_ok(problem,rr) or not local_windows_ok(problem,rr):continue
             spread=max(priority(problem,layer,a) for a in acts)-min(priority(problem,layer,a) for a in acts)
@@ -58,13 +194,15 @@ def insertion_options(problem,state,layer,action,rng,deadline=None):
         if not capacity_ok(problem,rr):continue
         distance=problem.distance_cost[layer]*route_distance(problem,rr)
         target=priority(problem,layer,action)
-        # All vehicle positions are possible. A small priority penalty orders ties.
-        for i in range(len(rows)+1):
-            before=[r for r in rows[:i] if r.base==base and r.vehicle==v]
-            after=[r for r in rows[i:] if r.base==base and r.vehicle==v]
-            inversion=sum(max(0,min(priority(problem,layer,a) for a in r.actions)-target) for r in before)
-            inversion+=sum(max(0,target-min(priority(problem,layer,a) for a in r.actions)) for r in after)
+        # Only the order on this vehicle matters. Crossing another vehicle
+        # would duplicate a proposal without changing the precedence graph.
+        chain = [(i, min(priority(problem,layer,a) for a in r.actions))
+                 for i,r in enumerate(rows) if r.base==base and r.vehicle==v]
+        inversion = sum(max(0, target - t) for _, t in chain)
+        for i, t in chain:
             proposals.append((distance+.001*inversion/60,('new',i,0,v)))
+            inversion += t - target
+        proposals.append((distance+.001*inversion/60,('new',len(rows),0,v)))
     return sorted(proposals,key=lambda x:x[0])
 
 

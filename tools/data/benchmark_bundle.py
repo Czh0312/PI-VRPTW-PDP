@@ -126,6 +126,8 @@ def create_bundle(dataset, plan, output, *, per_run_snapshot=False):
                      '--seed', str(plan['seed'])]
         if per_run_snapshot:
             arguments.append('--per-run-snapshot')
+        if plan.get('fixed_work_window'):
+            arguments.append('--fixed-work-window')
         metadata = dict(
             format=BUNDLE_FORMAT, arguments=arguments, **git_provenance(),
             environment=dict(python=sys.version, system=platform.system(), machine=platform.machine(),

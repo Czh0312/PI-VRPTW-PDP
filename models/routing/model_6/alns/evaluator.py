@@ -1,10 +1,11 @@
-"""Earliest feasible event schedule of a route topology, with explicit waits.
+"""Feasible event schedule of a route topology, with explicit waits.
 
 Longest paths in a precedence DAG synchronize both echelons and washing.
 The independent business audit subsequently checks the complete result.
 """
 from collections import defaultdict, deque
 
+from models.common.dispatch import delay_departures
 from models.common.no_batch.audit import audit_solution
 from models.common.no_batch.instance import VERSION
 from .state import groups, capacity_ok
@@ -28,7 +29,10 @@ def evaluate(problem, state):
             delivered = [oid for oid,k in r.actions if k=='d']
             prep = (p.e1_load_time if layer=='e1' else p.e2_dispatch_prep_time) if delivered else 0
             turn = p.e1_turnaround_time if layer=='e1' else p.e2_turnaround_time
-            begin = node((rid,'load'), max([p.cycle_start]+[problem.order_map[o].release_time or p.cycle_start for o in delivered]) if layer=='e1' else None)
+            ready = state.initial_loads.get((layer, index), p.cycle_start)
+            if layer == 'e1' and delivered:
+                ready = max(ready, max(problem.order_map[o].release_time or p.cycle_start for o in delivered))
+            begin = node((rid,'load'), ready)
             end = node((rid,'end'), hi=p.cycle_end-turn)
             if layer=='e1' and any(k=='p' for _,k in r.actions):
                 upper[end] = min(upper[end],p.cycle_end-p.cleaning_duration)
@@ -90,6 +94,11 @@ def evaluate(problem, state):
                   return_complete=lower[end],events=ev)
         if r.layer=='e2': trip['satellite_id']=r.base
         result[r.layer+'_trips'].append(trip)
+    if problem.objective_mode == 'total_cost' and problem.cost_profile.charges_work:
+        delay_departures(problem, result, flexible_e1=True)
+        # Peak destruction and reuse moves must see the actual issue times.
+        for trip in result['e1_trips']:
+            lower[trip['trip_id'], 'load'] = trip['loading_start']
     audit=audit_solution(problem,result)
     if any(e['code'] not in ('POOL_LIMIT','TRANSPORT_BUDGET') for e in audit['errors']):
         return None
@@ -103,21 +112,65 @@ def evaluate(problem, state):
                 clean={o.id:lower[task_nodes['e1',o.id,'p'][3]]+p.cleaning_duration for o in problem.orders})
 
 
-def improve_pool(problem,state,value,deadline=None,attempts=40):
+def _wash_links(state):
+    """One precedence constraint per return/load pair, independent of box IDs."""
+    pickups, deliveries = [], []
+    for i, route in enumerate(state.routes['e1']):
+        for kind, trips in (('p', pickups), ('d', deliveries)):
+            ids = {oid for oid, k in route.actions if k == kind}
+            if ids:
+                trips.append((i, min(ids), ids))
+    if len(deliveries) < 2:
+        return []
+    # A collection cannot supply its own truck or a load containing one of
+    # its donors. Both cases create a cycle even if the anchor IDs differ.
+    return [(a, b) for i, a, collected in pickups for j, b, issued in deliveries
+            if i != j and collected.isdisjoint(issued)]
+
+
+def _uncovered_loads(value, cap):
+    """After the initial stock, the i-th issue needs the i-th clean return."""
+    issues = sorted(value['issue'].values())[cap:]
+    releases = sorted(value['clean'].values())
+    return [load for load, clean in zip(issues, releases) if load < clean]
+
+
+def improve_pool(problem, state, value, deadline=None, attempts=40):
     """Delay selected load operations until a previous return has been washed."""
     import time
-    tried=0
-    while value is not None and (value['pool']>problem.pool_max or problem.objective_mode in ('min_pool', 'total_cost')):
-        pairs=[(value['clean'][a]-value['issue'][b],a,b) for a in problem.order_map for b in problem.order_map
-               if a!=b and (a,b) not in state.reuse and value['issue'][b]<value['clean'][a]<=value['issue_latest'][b]]
-        changed=False
-        for _,a,b in sorted(pairs):
-            if tried>=attempts or (deadline is not None and time.perf_counter()>=deadline): return state,value
-            candidate=state.copy();candidate.reuse.append((a,b));tried+=1
-            tested=evaluate(problem,candidate)
-            if tested and tested['pool']<value['pool'] and (
-                    value['pool'] > problem.pool_max or tested['objective'] <= value['objective'] + 1e-8):
-                state,value,changed=candidate,tested,True
+    links = _wash_links(state)
+    if not links:
+        return state, value
+    committed = state, value
+    tried = 0
+    while value is not None and tried < attempts:
+        short = value['pool'] > problem.pool_max
+        if not short and problem.objective_mode not in ('min_pool', 'total_cost'):
+            break
+        missing = _uncovered_loads(value, problem.pool_max) if short else []
+        urgent = set(missing)
+        pairs = [(value['issue'][b] not in urgent, value['clean'][a] - value['issue'][b], a, b)
+                 for a, b in links
+                 if value['issue'][b] < value['clean'][a] <= value['issue_latest'][b]]
+        for _, _, a, b in sorted(pairs):
+            if tried >= attempts or (deadline is not None and time.perf_counter() >= deadline):
+                return committed
+            candidate = state.copy()
+            candidate.reuse.append((a, b))
+            tried += 1
+            tested = evaluate(problem, candidate)
+            if not tested:
+                continue
+            if tested['pool'] < value['pool'] and (short or tested['objective'] <= value['objective'] + 1e-8):
+                state, value = committed = candidate, tested
                 break
-        if not changed: break
-    return state,value
+            # Two distinct stockouts can attain the same maximum. Allow a
+            # temporary wait to remove one, but never return an unfinished
+            # repair if the next wait fails or runs out of budget.
+            if (short and tested['pool'] == value['pool']
+                    and len(_uncovered_loads(tested, problem.pool_max)) < len(missing)):
+                state, value = candidate, tested
+                break
+        else:
+            break
+    return committed

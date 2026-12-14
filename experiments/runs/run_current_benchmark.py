@@ -24,6 +24,8 @@ def main(argv=None):
     parser.add_argument('--seconds', type=float, required=True)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--output')
+    parser.add_argument('--fixed-work-window', action='store_true',
+                        help='Use the dataset operating window for every selected model')
     parser.add_argument('--per-run-snapshot', action='store_true',
                         help='Copy source_snapshot/ into every individual case folder instead of once at study root')
     parser.add_argument('--replay-bundle', action='store_true',
@@ -58,7 +60,8 @@ def run(args, parser, out):
             for model in range(1, 7) if model in args.models]
     if not jobs:
         parser.error('No cases matched the selection')
-    plan = dict(solver=args.solver, seconds_per_case=args.seconds, seed=args.seed, jobs=jobs)
+    plan = dict(solver=args.solver, seconds_per_case=args.seconds, seed=args.seed,
+                fixed_work_window=args.fixed_work_window, jobs=jobs)
     if args.dry_run:
         for job in jobs:
             print(f"M{job['model']} {job['base_case_id']} {job['case_path']}")
@@ -81,6 +84,8 @@ def run(args, parser, out):
         row = dict(model=number, case=case_id, path=run_dir.name)
         try:
             config, fleet = load_routing_case(path, model=number, use_pool_config=False)
+            if args.fixed_work_window:
+                config['no_work_window'] = False
             config.update(solver=args.solver, seed=args.seed, alns_time=args.seconds,
                           exact_time=args.seconds)
             result = (run_no_batch if number == 6 else run_case)(
