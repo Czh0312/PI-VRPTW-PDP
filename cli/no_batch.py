@@ -12,6 +12,7 @@ from importlib.metadata import version, PackageNotFoundError
 from tools.configuration.benchmark import DEFAULT_CASE_ID as DEFAULT_CASE
 from tools.configuration.loader import (PROJECT_ROOT, load_json, load_routing_case, resolve_project_path,
                                         routing_case_source, config_sources)
+from tools.configuration.snapshots import collect_source_hashes, git_provenance, project_source_files
 from models.common.no_batch.instance import load_instance
 from models.common.period_cost import DEFAULT_ECONOMIC_CONFIG
 from models.routing.service import solve_routing
@@ -45,15 +46,13 @@ shared; a restricted-point proof is never promoted to a different point.
     return points
 
 
-def run_case(config,fleet,*,output=None,case_path=None,pool_caps=None,initial_result=None):
+def run_case(config,fleet,*,output=None,case_path=None,pool_caps=None,initial_result=None,snapshot=None):
     config = {**config, 'economic_config': config.get('economic_config') or DEFAULT_ECONOMIC_CONFIG}
     problem=load_instance(config,fleet)
     out=resolve_project_path(output) if output else PROJECT_ROOT/'output/current/model_6'/datetime.now().strftime('%Y%m%dT%H%M%S_%f')
     if out.exists() and any(out.iterdir()):raise ValueError(f'Refusing to overwrite nonempty output directory: {out}')
     out.mkdir(parents=True,exist_ok=True)
-    source_roots=('models/common','models/routing/model_6','models/routing/alns','tools/configuration','cli')
-    sources=sorted({p for folder in source_roots for p in (PROJECT_ROOT/folder).rglob('*.py')}|
-                   {PROJECT_ROOT/'models/routing/catalog.py',PROJECT_ROOT/'models/routing/service.py',PROJECT_ROOT/'main.py'})
+    sources=project_source_files(('models/common','models/routing/model_6','models/routing/alns','tools/configuration','cli'))
     inputs=[]
     for key in ('data','orders','routing_config','operating_policy','distance_matrix','duration_matrix','algorithm_config',
                 'dataset_metadata','benchmark_config','economic_config'):
@@ -61,9 +60,8 @@ def run_case(config,fleet,*,output=None,case_path=None,pool_caps=None,initial_re
     if problem.cost_profile.config.get('evidence_file'):
         inputs.extend(config_sources(problem.cost_profile.config['evidence_file']))
     if case_path:inputs.extend(config_sources(routing_case_source(case_path, config)))
-    for source in sources:
-        target=out/'source_snapshot'/source.relative_to(PROJECT_ROOT)
-        target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
+    copy_snapshot = bool(config.get('source_snapshot', True)) if snapshot is None else bool(snapshot)
+    source_sha256 = collect_source_hashes(out, sources, copy_files=copy_snapshot)
     for i,source in enumerate(sorted(set(inputs))):
         target=out/'inputs'/f'{i:02d}_{source.name}';target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
     versions={}
@@ -71,10 +69,12 @@ def run_case(config,fleet,*,output=None,case_path=None,pool_caps=None,initial_re
         try:versions[package]=version(package)
         except PackageNotFoundError:versions[package]=None
     write_json(out/'manifest.json',dict(model=6,config=config,fleet=fleet,python=sys.version,
+               **git_provenance(),
+               source_snapshot_copied=copy_snapshot,
                policy=problem.operating_policy.as_dict(),options=problem.options,package_versions=versions,
                order_satellites={o.id: o.satellite for o in problem.orders},
                economic_profile=problem.cost_profile.config,economic_profile_hash=problem.cost_profile.hash,
-               source_sha256={str(p.relative_to(PROJECT_ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
+               source_sha256=source_sha256,
                input_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(set(inputs))},
                scope='Fixed assignment; one container/order; no batches; all orders known; unlimited cleaning/storage'))
     if initial_result is not None:write_json(out/'initial_result.json',initial_result)
@@ -137,10 +137,14 @@ def main(argv=None):
     parser.add_argument('--initial-result',help='Independently audited M6 JSON for ALNS')
     parser.add_argument('--frontier',action='store_true',help='Transport frontier for Q,Q-1,...,1; budget is per point')
     parser.add_argument('--pool-caps',type=int,nargs='+',help='Explicit transport frontier caps; budget is per point')
+    parser.add_argument('--no-snapshot',dest='source_snapshot',action='store_false',default=None,
+                        help='Skip copying source_snapshot/ (hashes and git metadata are still saved)')
     parser.add_argument('--output')
     args=parser.parse_args(argv)
     case_path = DEFAULT_CASE if args.case is None else args.case
     config, fleet = load_routing_case(case_path, model=args.model, use_pool_config=False)
+    if args.source_snapshot is not None:
+        config['source_snapshot'] = args.source_snapshot
     if args.case is None:
         config.update(alns_time=10, alns_iter=5000, exact_time=60)
     if config['model'] == 6 and (fleet.get('operating_policy') or {}).get('policy_version') != 'no_batch_container_cycle_v1':

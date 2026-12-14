@@ -99,8 +99,18 @@ def audit(dataset=BENCHMARK_ROOT):
         if model == 6 and (not instance.no_work_window or instance.objective_mode != 'total_cost'):
             raise ValueError(f'Incorrect no-batch policy or objective: {key}')
         sizes[row['size'], model] += 1
-    if len(inputs_by_case) != 27 or len(seen) != 162 or set(sizes.values()) != {9}:
-        raise ValueError('Expected 27 cases with six models and nine cases per size')
+    index = root / 'case_index.csv'
+    if not current or root == BENCHMARK_ROOT:
+        if len(inputs_by_case) != 27 or len(seen) != 162 or set(sizes.values()) != {9}:
+            raise ValueError('Expected 27 cases with six models and nine cases per size')
+    elif not cases:
+        raise ValueError(f'No case tables found in {root}')
+    elif index.is_file():
+        with index.open(encoding='utf-8-sig', newline='') as handle:
+            expected = sorted((r['base_case_id'], r['size'], int(r['customer_count'])) for r in csv.DictReader(handle))
+        actual = sorted((r['base_case_id'], r['size'], r['customer_count']) for r in cases)
+        if not expected or actual != expected:
+            raise ValueError(f'Case tables and dataset index differ: {index}')
     result = dict(base_cases=len(inputs_by_case), model_cases=len(seen))
     if current:
         return dict(result, case_tables=len(tables))

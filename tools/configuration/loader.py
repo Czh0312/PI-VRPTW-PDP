@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,21 @@ FROZEN_BENCHMARK_ROOT = PROJECT_ROOT / 'archive/datasets/benchmark27_models_1_6_
 FROZEN_SHARED_BENCHMARK_ROOT = PROJECT_ROOT / 'archive/datasets/benchmark27_shared_v2'
 FROZEN_BENCHMARK_ECONOMIC_REFERENCE = 'config/cost/synthetic/daily_routing.json'
 ARCHIVED_COST_REFERENCES = PROJECT_ROOT / 'archive/reference/cost'
+_REPLAY_PATHS = ContextVar('replay_paths', default=None)
+
+
+@contextmanager
+def use_replay_paths(bindings: dict[str, str], output: Path):
+    """Resolve recorded input paths inside a restored experiment workspace."""
+    output = output.resolve()
+    paths = {name: (PROJECT_ROOT / target).resolve() for name, target in bindings.items()}
+    if any(not path.is_relative_to(PROJECT_ROOT) for path in paths.values()):
+        raise ValueError('Replay input bindings must stay inside the restored workspace')
+    token = _REPLAY_PATHS.set((paths, output))
+    try:
+        yield
+    finally:
+        _REPLAY_PATHS.reset(token)
 
 
 def resolve_project_path(path: str | Path) -> Path:
@@ -29,6 +46,13 @@ def resolve_project_path(path: str | Path) -> Path:
     """
     candidate = Path(path)
     candidate = candidate if candidate.is_absolute() else PROJECT_ROOT / candidate
+    replay = _REPLAY_PATHS.get()
+    if replay is not None:
+        paths, output = replay
+        candidate = paths.get(str(path), candidate).resolve()
+        if not candidate.is_relative_to(PROJECT_ROOT) and not candidate.is_relative_to(output):
+            raise ValueError(f'Input was not frozen for replay: {path}')
+        return candidate
     if not candidate.exists():
         try:
             relative = candidate.resolve().relative_to(PROJECT_ROOT)

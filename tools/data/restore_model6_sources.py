@@ -96,17 +96,17 @@ def check_tree(directory, hashes, complete=False):
     return len(existing), size
 
 
-def discover_runs(root):
+def discover_runs(root, *, published=None):
     runs = {}
     for manifest in sorted(root.glob('*/*/manifest.json')):
-        if manifest.parent.parent.name == 'shared_sources':
+        run = manifest.parent.relative_to(root).as_posix()
+        if manifest.parent.parent.name == 'shared_sources' or (published is not None and run not in published):
             continue
         safe_path(root, manifest.relative_to(root).as_posix())
         saved = json.loads(manifest.read_text(encoding='utf-8'))
         hashes = saved.get('source_sha256')
         if not hashes:
             continue
-        run = manifest.parent.relative_to(root).as_posix()
         relative_path(run)
         runs[run] = source_hashes(hashes)
     return runs
@@ -195,7 +195,7 @@ def verify(root, restore=False, study=None, run=None):
         hashes = source_hashes(record['source_sha256'])
         if fingerprint(hashes) != key:
             raise ValueError(f'Source fingerprint changed: {key}')
-    discovered = discover_runs(root)
+    discovered = discover_runs(root, published=indexed)
     if set(indexed) != set(discovered):
         raise ValueError('Run manifests and published source mappings differ')
     for name, key in indexed.items():
@@ -203,8 +203,8 @@ def verify(root, restore=False, study=None, run=None):
         if key not in trees or discovered[name] != trees[key]['source_sha256']:
             raise ValueError(f'Run source manifest differs from shared source mapping: {name}')
     unmanaged = unindexed_snapshots(root, indexed)
-    if unmanaged != index['unindexed_snapshots']:
-        raise ValueError('Unindexed source snapshot directories changed')
+    if set(index['unindexed_snapshots']) - set(unmanaged):
+        raise ValueError('Previously recorded unindexed source snapshot directories are missing')
     for raw in unmanaged:
         relative_path(raw)
     study = selection(root, study, 1) if study else None

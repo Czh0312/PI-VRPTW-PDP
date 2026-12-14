@@ -45,8 +45,8 @@
 
 不包含自定义回调、列生成、Benders、域树或精确 K 调度。
 已退役算法及其专用测试/驱动见[研究归档](../../../../archive/exact_research_20261019/README.md)。
-配置见[直接 Gurobi](../../../../docs/exact_milp_comparison.md)，数学表达见
-[统一批次数 MILP](../../../../docs/unified_batch_count_milp.md)。
+重编号前的配置与数学表达见[直接 Gurobi](../../../../archive/docs/pre_renumbering_20261113/exact_milp_comparison.md)和
+[统一批次数 MILP](../../../../archive/docs/pre_renumbering_20261113/unified_batch_count_milp.md)。
 通用加强的有效性、限时回退和证明口径见
 [不依赖顾客数门槛的通用加强](../../../../docs/model3_general_acceleration.md)。
 载荷流、容量切割及因果时间联系的等价性见

@@ -12,6 +12,7 @@ import sys
 import time
 
 from tools.configuration.loader import PROJECT_ROOT, config_sources, resolve_project_path, routing_case_source, load_json
+from tools.configuration.snapshots import collect_source_hashes, git_provenance, project_source_files
 from models.routing.service import solve_routing
 from models.common.cycle import load_instance
 from models.common.cycle.audit import audit_solution
@@ -99,7 +100,7 @@ def plot_result(problem, result, path):
         plt.close(figure)
 
 
-def run_case(config, fleet, *, case_path=None, output=None):
+def run_case(config, fleet, *, case_path=None, output=None, snapshot=None):
     from models.common.period_cost import DEFAULT_ECONOMIC_CONFIG
 
     config = {**config, 'economic_config': config.get('economic_config') or DEFAULT_ECONOMIC_CONFIG}
@@ -121,22 +122,19 @@ def run_case(config, fleet, *, case_path=None, output=None):
     if getattr(instance, 'cost_objective', False) and instance.cost_profile.config.get('evidence_file'):
         input_paths.append(resolve_project_path(instance.cost_profile.config['evidence_file']))
     input_paths = sorted({dependency for path in input_paths for dependency in config_sources(path)})
-    sources = [path for name in ('models/routing', 'models/common', 'tools/configuration', 'cli')
-               for path in (PROJECT_ROOT/name).rglob('*.py')]
-    sources += [PROJECT_ROOT/'main.py', PROJECT_ROOT/'models/__init__.py', PROJECT_ROOT/'tools/__init__.py']
-    for source in sources:
-        target = out/'source_snapshot'/source.relative_to(PROJECT_ROOT)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+    sources = project_source_files()
+    copy_snapshot = bool(config.get('source_snapshot', True)) if snapshot is None else bool(snapshot)
+    source_sha256 = collect_source_hashes(out, sources, copy_files=copy_snapshot)
     inputs_dir = out/'inputs'
     inputs_dir.mkdir()
     for index, source in enumerate(sorted(set(input_paths))):
         shutil.copy2(source, inputs_dir/f'{index:02d}_{source.name}')
     manifest = dict(config=config, fleet=fleet, python=sys.version,
+                    **git_provenance(),
+                    source_snapshot_copied=copy_snapshot,
                     policy=instance.operating_policy.as_dict(),
                     input_sha256={str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in input_paths},
-                    source_sha256={str(path.relative_to(PROJECT_ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                   for path in sources},
+                    source_sha256=source_sha256,
                     converted_orders=[dict(id=o.id, satellite=o.satellite, batch=o.batch, delivery_window=o.delivery_window,
                                            pickup_window=o.pickup_window, service_time=o.service_time,
                                            min_use_time=o.min_use_time) for o in instance.orders],

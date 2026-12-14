@@ -55,7 +55,11 @@ def load_case(path):
         fleet = {**fleet, **config['cases'].get(path.stem, {}).get('fleet', {})}
         version = 'benchmark27_v4'
     total = info['total_container_uses']
-    policy = dict(OPERATIONS, policy_version='multi_batch_cutoff_v1',
+    overrides = config.get('operations', {})
+    if not isinstance(overrides, dict) or set(overrides) - OPERATIONS.keys():
+        raise ValueError(f'Invalid shared operations in {path.with_name("config.json")}')
+    operations = {**OPERATIONS, **overrides}
+    policy = dict(operations, policy_version='multi_batch_cutoff_v1',
                   container_pool_size=total, batches=[{'id': 'b1'}])
     return dict(
         **info, schema_version=2, dataset_version=version, solver='alns',
@@ -63,5 +67,5 @@ def load_case(path):
         order_assignment='nearest', data=str(path), orders=str(path), routing_config=fleet,
         benchmark_config=str(path.with_name('config.json')), economic_config=str(economic_path.resolve()),
         container_pool_size=total, operating_policy=policy,
-        no_batch_policy=dict(OPERATIONS, policy_version='no_batch_container_cycle_v1', repeat_interval_minutes=1440),
+        no_batch_policy=dict(operations, policy_version='no_batch_container_cycle_v1', repeat_interval_minutes=1440),
     )

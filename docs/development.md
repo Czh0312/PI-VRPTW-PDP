@@ -100,8 +100,11 @@ make test-full
 # M1–M4 / M5 benchmark：默认仅校验，共享源码一致后才可加 --restore
 .venv/bin/python -m tools.data.restore_benchmark_sources --study output/experiments/m1_m4_comparison_20261004
 
-# M6：默认校验共享源码索引；可用 --study / --run 缩小范围
+# M6 共享源码校验
 .venv/bin/python -m tools.data.restore_model6_sources
+# 恢复一份旧运行的源码快照
+.venv/bin/python -m tools.data.restore_model6_sources \
+  --run 20261004_lade_static_v2/00_M5_distance_alns_42 --restore
 
 # 大文件：仅验证分片重建后的字节，不覆盖原文件
 .venv/bin/python -m tools.data.restore_large_artifacts --verify

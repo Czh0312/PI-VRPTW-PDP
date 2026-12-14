@@ -17,13 +17,14 @@
 | [cycle/audit.py](cycle/audit.py) | 完整周期、库存、路线的独立审计 |
 | [cycle/availability.py](cycle/availability.py) | 订单可供货时间的必要条件 |
 | [cycle/batch_counts.py](cycle/batch_counts.py) | 允许批次数 K 的合法域 |
-| [cycle/calendar.py](cycle/calendar.py) | M7/M8 日历实例、决策还原和审计 |
+| [cycle/calendar.py](cycle/calendar.py) | M5 可变批次日历、决策还原和审计 |
 | [cycle/instance.py](cycle/instance.py) | 固定批次实例及输入加载 |
-| [cycle/joint.py](cycle/joint.py) | M6 联合分批实例、物理投影、成本结果与审计 |
-| [cycle/migration.py](cycle/migration.py) | 旧 M3 结果迁移到现行 M5 的显式审计入口 |
+| [cycle/joint.py](cycle/joint.py) | 联合分批实例、物理投影、成本结果与审计 |
 | [cycle/policy.py](cycle/policy.py) | 批次、截止、清洗及运行参数的业务定义 |
 | [cycle/precheck.py](cycle/precheck.py) | 求解前必要条件和保守行驶时间下界 |
 | [cycle/scope.py](cycle/scope.py) | 统一校验编号／批次范围，填充模型结果身份 |
 | [cycle/state.py](cycle/state.py) | 公共结果格式和空结果 |
 | [cycle/timing.py](cycle/timing.py) | 统一结果中的时间表 |
-| [cycle/uniform.py](cycle/uniform.py) | M6 等长共同分界实例、决策还原和审计 |
+| [no_batch/instance.py](no_batch/instance.py) · [no_batch/audit.py](no_batch/audit.py) | M6 无批次实例和独立审计 |
+
+重编号前的[旧 M3 结果迁移](../../archive/models/pre_renumbering_20261113/common/migration.py)和[旧 M6 等长批次规则](../../archive/models/pre_renumbering_20261113/common/uniform.py)见归档。

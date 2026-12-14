@@ -1,11 +1,14 @@
 # 数据集
 
-`basetest` 是当前实验使用的模拟基准数据集，包含小、中、大共 27 个算例。后续真实数据集放在与 `basetest/` 并列的目录下。[算例与配置](basetest/README.md)
+| 数据集 | 使用场景 | 算例 |
+| --- | --- | --- |
+| [basetest](basetest/README.md) | 模拟基准，使用统一的模拟费率 | 27 例，每种规模 9 例，分别为 7、20、50 位顾客 |
+| [jakarta](jakarta/README.md) | 雅加达企业典型日配送数据与中国人民币成本情景 | 15 例，每个枢纽各有 7、20、50 单的嵌套样本。附逐单溯源和成本依据 |
 
 每个数据集在自己的根目录放一份 `economic.json`，供该数据集的所有算例和模型使用。算例 CSV 和车队 `config.json` 放在同一个规模子目录。算例字段、作业约束和计费规则符合现有模型时，可以把 CSV 路径直接传给求解入口。[费率字段示例](basetest/economic.json)
 
 ```sh
-python main.py route --case data/real_dataset/small/R01.csv --model 3 --solver alns --time 2
+python main.py route --case data/jakarta/small/CS1_007.csv --model 3 --solver alns --time 30
 ```
 
 `--case S03` 这样的编号简写默认选用 `basetest`。标为 `calibrated` 的费率通过 `evidence_file` 提供校准依据。

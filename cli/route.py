@@ -64,9 +64,13 @@ def main(argv=None):
     parser.add_argument("--exact-backend", choices=("multibatch_indexed", "joint_batch_indexed"))
     parser.add_argument("--day-end", type=float, help=argparse.SUPPRESS)
     parser.add_argument("--output", help="New or empty result directory")
+    parser.add_argument("--no-snapshot", dest="source_snapshot", action="store_false", default=None,
+                        help="Skip copying source_snapshot/ (hashes and git metadata are still saved)")
     parser.add_argument("--baseline", action="store_true", help="显式运行隔离的历史 M1–M4 基线")
     args = parser.parse_args(arguments)
     config, fleet = load_config(args.case, model=args.model, use_pool_config=False)
+    if args.source_snapshot is not None:
+        config["source_snapshot"] = args.source_snapshot
     if selected.case is None and config['model'] in (3, 4, 5):
         config['alns_time'] = 2
     if args.day_end is not None:
