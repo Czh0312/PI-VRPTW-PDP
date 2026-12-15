@@ -13,9 +13,13 @@ def _load_solver(model, method):
 def solve_routing(*, model, method, problem, e1_tasks=None, e2_tasks_by_sat=None,
                   alns_iter=5000, alns_time=120, seed=42, TFp=9999.0,
                   exact_time=None, exact_backend=None, allow_baseline=False, initial_result=None,
-                  exact_strategy=None, milp_options=None, m4_strengthening=None):
+                  exact_strategy=None, milp_options=None, m4_strengthening=None, m5_calendar_start=None):
     model = require_model_number(int(model))
     method = str(method).lower()
+    if m5_calendar_start is not None and (
+            model != 5 or method != 'exact' or allow_baseline
+            or not isinstance(m5_calendar_start, bool) or not getattr(policy_for(problem), 'multi_batch', False)):
+        raise ValueError('m5_calendar_start requires the current M5 exact solver and a boolean')
     if model == 6:
         if getattr(problem, 'model_number', None) != 6 or getattr(policy_for(problem), 'policy_version', None) != 'no_batch_container_cycle_v1' or e1_tasks or e2_tasks_by_sat or allow_baseline:
             raise ValueError('M6 requires its own no-batch instance and endogenous tasks')
@@ -26,7 +30,7 @@ def solve_routing(*, model, method, problem, e1_tasks=None, e2_tasks_by_sat=None
             if initial_result is not None:
                 raise ValueError('M6 native MILP does not use a heuristic warm start')
             return module.solve_exact(problem, time_limit=exact_time if exact_time is not None else 60,
-                                      seed=seed, backend=exact_backend or 'highs',
+                                      seed=seed, backend=exact_backend or 'gurobi',
                                       strategy=exact_strategy or 'milp', milp_options=milp_options)
         if exact_strategy is not None or milp_options is not None:
             raise ValueError('Exact options require the exact solver')
@@ -65,6 +69,8 @@ def solve_routing(*, model, method, problem, e1_tasks=None, e2_tasks_by_sat=None
                 kwargs['milp_options'] = milp_options
             if m4_strengthening is not None:
                 kwargs['strengthening'] = m4_strengthening
+            if m5_calendar_start is not None:
+                kwargs['calendar_start'] = m5_calendar_start
             return module.solve_exact(problem, **kwargs)
         kwargs=dict(max_time=alns_time,max_iterations=alns_iter,seed=seed)
         if initial_result is not None:

@@ -20,34 +20,39 @@ def _resegment(problem, state, rates, deadline):
         if len(tasks) > 32:
             continue
         segments = {}
+        # For a growing segment the departure load is the sum of deliveries.
+        # Peak load is this sum plus the largest signed prefix change.
+        amounts = [problem.task(oid, kind)[1:] for oid, kind in tasks]
+        stops = [problem.order_map[oid].customer for oid, _ in tasks]
         for left in range(len(tasks)):
             if time.perf_counter() >= deadline:
                 return
             batches = set()
+            start_w = start_v = net_w = net_v = peak_w = peak_v = 0.
+            previous, outbound = site, 0.
             for right in range(left+1, len(tasks)+1):
-                sequence = tasks[left:right]
-                oid, kind = sequence[-1]
+                oid, kind = tasks[right-1]
+                w, v = amounts[right-1]
                 if kind == "d":
                     batches.add(problem.order_map[oid].batch)
-                if len(batches) > 1:
+                    if len(batches) > 1:
+                        break
+                    start_w += w
+                    start_v += v
+                    net_w -= w
+                    net_v -= v
+                else:
+                    net_w += w
+                    net_v += v
+                peak_w, peak_v = max(peak_w, net_w), max(peak_v, net_v)
+                if (start_w + peak_w > problem.fleet.e2_weight_cap + 1e-6 or
+                        start_v + peak_v > problem.fleet.e2_volume_cap + 1e-6):
+                    # Appending more tasks cannot reduce the existing maximum.
                     break
-                load_w = sum(problem.task(oid, kind)[1] for oid, kind in sequence if kind == "d")
-                load_v = sum(problem.task(oid, kind)[2] for oid, kind in sequence if kind == "d")
-                valid = True
-                for oid, kind in sequence:
-                    _, w, v = problem.task(oid, kind)
-                    if kind == "p":
-                        load_w += w
-                        load_v += v
-                    if load_w > problem.fleet.e2_weight_cap+1e-6 or load_v > problem.fleet.e2_volume_cap+1e-6:
-                        valid = False
-                    if kind == "d":
-                        load_w -= w
-                        load_v -= v
-                if not valid:
-                    continue
-                nodes = [site]+[problem.order_map[oid].customer for oid, _ in sequence]+[site]
-                distance = sum(problem.distance(a, b) for a, b in zip(nodes, nodes[1:]))
+                current = stops[right-1]
+                outbound += problem.distance(previous, current)
+                previous = current
+                distance = outbound + problem.distance(current, site)
                 segments[left, right] = (distance*rates["distance_scale_to_km"]
                                         * rates["e2_distance_cost_per_km"]+rates["e2_trip_cost"])
         paths = {(0, 0): [(0., ())]}
@@ -76,6 +81,18 @@ def _resegment(problem, state, rates, deadline):
 
 def _e1_neighbors(problem, state):
     for bid, rows in state["deliveries"].items():
+        # Relocating only one stop can miss a joint outward/return saving.
+        active = [s for sites in rows for s in sites]
+        if len(active) > 1 and len(active) == len(set(active)):
+            ordered = sorted(active, key=lambda s: problem.distance(problem.depot, s))
+            others = [s for s in state['pickup_order'][bid] if s not in active]
+            target = next(i for i, sites in enumerate(rows) if sites)
+            for stops in (ordered, ordered[::-1]):
+                trial = clone_joint_state(state)
+                trial['deliveries'][bid] = [list(stops) if i == target else [] for i in range(len(rows))]
+                trial['pickup_order'][bid] = stops[::-1] + others
+                trial['pickup_vehicle'][bid].update(dict.fromkeys(stops, target))
+                yield trial
         for vehicle, sites in enumerate(rows):
             for index, site in enumerate(sites):
                 for target, sequence in enumerate(rows):
@@ -101,7 +118,46 @@ def _e1_neighbors(problem, state):
                 yield trial
 
 
+def _request_sequences(tasks, deadline):
+    """Move a closed request block, optionally returning via the last drop first."""
+    deliveries = {oid for oid, kind in tasks if kind == 'd'}
+    if len(deliveries) < 2 or deliveries != {oid for oid, kind in tasks if kind == 'p'}:
+        return
+    pending = set()
+    for j, (oid, kind) in enumerate(tasks):
+        if time.perf_counter() >= deadline:
+            return
+        if kind == 'd':
+            pending.add(oid)
+        else:
+            pending.discard(oid)
+        if pending:
+            continue
+        rotated = tasks[j+1:] + tasks[:j+1]
+        nested = rotated.copy()
+        positions = {oid: k for k, (oid, kind) in enumerate(rotated) if kind == 'd'}
+        left = 0
+        for right in range(len(rotated)+1):
+            if right == len(rotated) or rotated[right][1] == 'd':
+                nested[left:right] = sorted(rotated[left:right],
+                                            key=lambda t: positions[t[0]], reverse=True)
+                left = right + 1
+        if nested != tasks:
+            yield nested
+        if rotated != tasks and rotated != nested:
+            yield rotated
+
+
+def _rotate_requests(state, deadline):
+    for i, route in enumerate(state['e2']):
+        for sequence in _request_sequences(route['tasks'], deadline):
+            trial = clone_joint_state(state)
+            trial['e2'][i]['tasks'] = sequence
+            yield trial
+
+
 def _neighbors(problem, state, rates, deadline):
+    yield from _rotate_requests(state, deadline)
     yield from _e1_neighbors(problem, state)
     yield from _resegment(problem, state, rates, deadline)
     routes = state["e2"]

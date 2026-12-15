@@ -12,6 +12,11 @@ def extract_solution(context, x):
         return int(round(value))+offset
     result = dict(schema_version=3, model=6, policy_version=VERSION, batch_mode='no_batch',
                   time_unit='ticks', e1_trips=[], e2_trips=[])
+    if 'segment_network' in context:
+        free, chosen = context['segment_network']
+        if free.value(x) < .5:
+            from .segments import unpack
+            return unpack(result, chosen, x)
     for layer, routes in context['routes'].items():
         for r in routes:
             if r['used'].value(x) < .5:
@@ -31,14 +36,22 @@ def extract_solution(context, x):
                     raise ValueError('Invalid MILP arc')
                 a = following[0]
             visits = []
-            for oid, kind in sequence:
-                start = time(context['times'][layer][oid,kind])
+            for operation in sequence:
+                assigned = [a for a in r['visit_actions'][operation] if r['assignments'][a].value(x) > .5]
+                if not assigned:
+                    raise ValueError('MILP visit without any assigned order')
+                oid, kind = assigned[0]
+                start = time(context['times'][layer][oid, kind])
                 if layer == 'e1':
-                    site = problem.order_map[oid].satellite
+                    if any(time(context['times'][layer][a]) != start for a in assigned[1:]):
+                        raise ValueError('MILP handling operation contains different service times')
+                    site = r['visit_sites'][operation]
+                    orders = [a[0] for a in assigned]
                     if visits and (visits[-1]['site_id'],visits[-1]['kind'],visits[-1]['start']) == (site,kind,start):
-                        visits[-1]['order_ids'].append(oid); visits[-1]['quantity'] += 1
+                        visits[-1]['order_ids'].extend(orders)
+                        visits[-1]['quantity'] += len(orders)
                     else:
-                        visits.append(dict(site_id=site, kind=kind, start=start, order_ids=[oid], quantity=1))
+                        visits.append(dict(site_id=site, kind=kind, start=start, order_ids=orders, quantity=len(orders)))
                 else:
                     visits.append(dict(order_id=oid, kind=kind, start=start))
             vehicle = next(i for i,v in enumerate(r['vehicle']) if v.value(x) > .5)

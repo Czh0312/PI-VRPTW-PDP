@@ -109,7 +109,29 @@ def evaluate(problem, state):
                 objective=audit['objective'],
                 issue={o.id:lower[task_nodes['e1',o.id,'d'][2]] for o in problem.orders},
                 issue_latest={o.id:latest[task_nodes['e1',o.id,'d'][2]] for o in problem.orders},
-                clean={o.id:lower[task_nodes['e1',o.id,'p'][3]]+p.cleaning_duration for o in problem.orders})
+                clean={o.id:lower[task_nodes['e1',o.id,'p'][3]]+p.cleaning_duration for o in problem.orders},
+                issue_trip={o.id:task_nodes['e1',o.id,'d'][2][0] for o in problem.orders},
+                clean_trip={o.id:task_nodes['e1',o.id,'p'][3][0] for o in problem.orders})
+
+
+def _waiting_options(state, value, links, urgent):
+    """Rank distinct waits by uncovered loads, peaks relieved and time added."""
+    issue, clean = value['issue'], value['clean']
+    issue_trip, clean_trip = value['issue_trip'], value['clean_trip']
+    loads = defaultdict(list)
+    for oid in issue:
+        loads[issue_trip[oid]].append(oid)
+    peak = [t for t in sorted(set(issue.values()))
+            if sum(issue[oid] <= t < clean[oid] for oid in issue) == value['pool']]
+    existing = {(clean_trip[a], issue_trip[b]) for a, b in state.reuse}
+    options = []
+    for a, b in links:
+        trip = issue_trip[b]
+        if (clean_trip[a], trip) in existing or not issue[b] < clean[a] <= value['issue_latest'][b]:
+            continue
+        affected = sum(t < clean[oid] for t in peak if issue[b] <= t < clean[a] for oid in loads[trip])
+        options.append((issue[b] not in urgent, -affected, clean[a] - issue[b], a, b))
+    return sorted(options)
 
 
 def _wash_links(state):
@@ -149,10 +171,7 @@ def improve_pool(problem, state, value, deadline=None, attempts=40):
             break
         missing = _uncovered_loads(value, problem.pool_max) if short else []
         urgent = set(missing)
-        pairs = [(value['issue'][b] not in urgent, value['clean'][a] - value['issue'][b], a, b)
-                 for a, b in links
-                 if value['issue'][b] < value['clean'][a] <= value['issue_latest'][b]]
-        for _, _, a, b in sorted(pairs):
+        for _, _, _, a, b in _waiting_options(state, value, links, urgent):
             if tried >= attempts or (deadline is not None and time.perf_counter() >= deadline):
                 return committed
             candidate = state.copy()

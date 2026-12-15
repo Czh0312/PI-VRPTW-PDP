@@ -88,6 +88,9 @@ def run(args, parser, out):
                 config['no_work_window'] = False
             config.update(solver=args.solver, seed=args.seed, alns_time=args.seconds,
                           exact_time=args.seconds)
+            if number == 5 and args.solver == 'exact':
+                # The formal cross-model study compares independent cold runs.
+                config['m5_calendar_start'] = False
             result = (run_no_batch if number == 6 else run_case)(
                 config, fleet, case_path=path, output=run_dir, snapshot=args.per_run_snapshot)
             info = result['info']

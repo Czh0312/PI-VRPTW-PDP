@@ -19,7 +19,8 @@ CALENDAR_METRICS = ('calendar_retiming_attempts', 'calendar_retiming_feasible',
                     'calendar_reconstructions', 'calendar_reconstruction_improvements',
                     'calendar_retiming_seconds', 'calendar_reconstruction_seconds',
                     'calendar_cache_hits', 'calendar_cache_misses', 'calendar_cache_evictions')
-REPAIR_METRICS = ('timing_repair_attempts', 'timing_repair_successes', 'chain_candidates', 'chain_improvements')
+REPAIR_METRICS = ('timing_repair_attempts', 'timing_repair_successes', 'chain_candidates', 'chain_improvements',
+                  'wave_seed_attempts', 'wave_seed_feasible')
 
 
 def _audit(problem, result):
@@ -216,7 +217,7 @@ def solve_counts(problem, *, solve_candidate, method, budget, seed, max_iteratio
                         'sol_count', 'evaluations', 'cache_hits', 'calendar_evaluations',
                         'operator_attempts', 'operator_improvements', 'operator_noops', 'cutoff_polish_calls',
                         'cutoff_polish_improvements', 'cutoff_polish_evaluations',
-                        'cutoff_polish_runtime', 'cutoff_polish_budget') + CALENDAR_METRICS + REPAIR_METRICS:
+                        'cutoff_polish_runtime', 'cutoff_polish_budget', 'wave_seed_best') + CALENDAR_METRICS + REPAIR_METRICS:
                 if key in info:
                     visit[key] = deepcopy(info[key])
             visits.append(visit)

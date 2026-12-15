@@ -20,6 +20,41 @@ def audit_solution(problem, result, *, repeat=True):
         return dict(valid=False, errors=errors, periodic_replay=dict(valid=False))
 
 
+def audit_reported_solution(problem, result):
+    """Validate published prices as well as the schedule.
+
+    Warm starts deliberately use audit_solution instead, since the original
+    objective or fee schedule may differ from the current one.
+    """
+    from models.common.period_cost import same_period_cost
+
+    audit = audit_solution(problem, result)
+    if not audit['valid']:
+        return audit
+
+    def matches(actual, expected):
+        return (type(actual) in (float, int) and math.isfinite(actual)
+                and math.isclose(actual, expected, abs_tol=1e-6, rel_tol=1e-7))
+
+    info = result.get('info') or {}
+    checks = {
+        'COST_OBJECTIVE_MISMATCH': (isinstance(info, dict)
+                                    and info.get('objective_mode') == problem.objective_mode
+                                    and matches(info.get('objective'), audit['objective'])),
+        'TRANSPORT_COST_MISMATCH': (isinstance(info, dict)
+                                    and matches(info.get('transport_cost'), audit['transport_cost'])),
+        'COST_COMPONENT_MISMATCH': (same_period_cost(result.get('cost'), audit['cost'])
+                                    and result.get('cost_components') == audit['cost']['components']),
+        'COST_PROFILE_MISMATCH': result.get('economic_profile_hash') == problem.cost_profile.hash,
+        'DISTANCE_MISMATCH': matches(result.get('total_distance'), sum(audit['distances'].values())),
+        'POOL_SIZE_MISMATCH': result.get('container_pool_size') == audit['minimum_pool_for_schedule'],
+    }
+    audit['errors'].extend(dict(code=key) for key, valid in checks.items() if not valid)
+    if audit['errors']:
+        audit['valid'] = audit['periodic_replay']['valid'] = False
+    return audit
+
+
 def _audit(problem, result, errors, fail, repeat):
     p, f = problem.operating_policy, problem.fleet
     if result.get('model') != 6 or result.get('policy_version') != VERSION:
@@ -33,6 +68,7 @@ def _audit(problem, result, errors, fail, repeat):
     trip_ids, distances, working = set(), dict(e1=0., e2=0.), dict(e1=0, e2=0)
     issues, clean_returns = [], []
     trip_counts = Counter()
+    collections = defaultdict(list)
     def transfer(time, source, destination, quantity, label):
         if quantity:
             events.append((time, source, destination, quantity, label))
@@ -91,6 +127,10 @@ def _audit(problem, result, errors, fail, repeat):
                 if layer == 'e1':
                     site = ev['site_id']
                     duration = problem.service(site)
+                    if kind == 'd' and picked:
+                        fail('E1_PHASE_VIOLATION', trip=rid, site=site)
+                    if kind == 'p':
+                        collections[site].append((start, rid, tuple(oids)))
                     if ev.get('quantity', len(oids)) != len(oids):
                         fail('QUANTITY_MISMATCH', trip=rid)
                 else:
@@ -163,6 +203,21 @@ def _audit(problem, result, errors, fail, repeat):
             fail('MIN_USE_TIME', order=o.id)
         if d['start'] < c['end']:
             fail('EMPTY_NOT_READY_FOR_LOADING', order=o.id)
+    # On an E1 visit the whole ready stock at this site must leave together.
+    # Return times include van unloading, including a completion at this tick.
+    available = defaultdict(list)
+    for (oid, kind), task in tasks['e2'].items():
+        if kind == 'p':
+            available[problem.order_map[oid].satellite].append((task['end'], oid))
+    for site, pickups in collections.items():
+        pending = sorted(available[site], reverse=True)
+        for start, rid, ids in sorted(pickups, key=lambda t: t[0]):
+            ready_ids = set()
+            while pending and pending[-1][0] <= start:
+                ready_ids.add(pending.pop()[1])
+            if ready_ids != set(ids):
+                fail('E1_INCOMPLETE_COLLECTION', trip=rid, site=site, start=start,
+                     expected=sorted(ready_ids), actual=sorted(ids))
     deltas = defaultdict(lambda: [0, 0])
     for t, n, _ in issues:
         deltas[t][1] += n

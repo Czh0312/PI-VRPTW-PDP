@@ -16,16 +16,23 @@ def physical_bounds(problem):
         ds,sc,cs,sd=(dist[a,b] for a,b in ((problem.depot,o.satellite),(o.satellite,o.customer),
                                          (o.customer,o.satellite),(o.satellite,problem.depot)))
         release=max(p.cycle_start,o.release_time or p.cycle_start)
-        delivery_lb=max(o.delivery_window[0],release+p.e1_load_time+ds+problem.service(o.satellite)+p.e2_dispatch_prep_time+sc)
+        satellite_service = problem.service(o.satellite)
+        issue_to_delivery = p.e1_load_time + ds
+        transfer_to_customer = satellite_service + p.e2_dispatch_prep_time + sc
+        pickup_to_ready = o.service_time + cs + p.e2_return_unload_time
+        ready_to_clean = satellite_service + sd + p.depot_return_unload_time + p.cleaning_duration
+        delivery_lb=max(o.delivery_window[0], release + issue_to_delivery + transfer_to_customer)
         pickup_lb=max(o.pickup_window[0],delivery_lb+o.service_time+o.min_use_time)
-        issue_ub=o.delivery_window[1]-p.e1_load_time-ds-problem.service(o.satellite)-p.e2_dispatch_prep_time-sc
-        ready_lb=pickup_lb+o.service_time+cs+p.e2_return_unload_time
-        clean_lb=ready_lb+problem.service(o.satellite)+sd+p.depot_return_unload_time+p.cleaning_duration
+        issue_ub=o.delivery_window[1] - issue_to_delivery - transfer_to_customer
+        ready_lb=pickup_lb + pickup_to_ready
+        clean_lb=ready_lb + ready_to_clean
         bounds[o.id]=dict(issue_lb=release,issue_ub=issue_ub,delivery_lb=delivery_lb,
                           pickup_lb=pickup_lb,ready_lb=ready_lb,clean_lb=clean_lb,
-                          e1_delivery_lb=release+p.e1_load_time+ds,
-                          e1_delivery_ub=o.delivery_window[1]-problem.service(o.satellite)-p.e2_dispatch_prep_time-sc,
-                          e1_pickup_ub=p.cycle_end-problem.service(o.satellite)-sd-p.depot_return_unload_time-p.cleaning_duration)
+                          e1_delivery_lb=release + issue_to_delivery,
+                          e1_delivery_ub=o.delivery_window[1] - transfer_to_customer,
+                          e1_pickup_ub=p.cycle_end - ready_to_clean,
+                          issue_to_delivery=issue_to_delivery, transfer_to_customer=transfer_to_customer,
+                          pickup_to_ready=pickup_to_ready, ready_to_clean=ready_to_clean)
         if delivery_lb>o.delivery_window[1] or pickup_lb>o.pickup_window[1] or clean_lb>p.cycle_end:
             problems.append(dict(code='INDIVIDUAL_TIME_INFEASIBLE',order=o.id))
         w,v=problem.task(o.id,'d')[1:]

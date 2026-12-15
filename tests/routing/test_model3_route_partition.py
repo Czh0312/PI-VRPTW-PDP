@@ -26,7 +26,7 @@ def test_strengthened_complete_model_matches_unstrengthened_and_independent_orac
     p = SingleBatchCostInstance(base.network, base.orders, base.operating_policy,
                                synthetic_profile()) if cost else base
     plain = solve_exact(p, time_limit=10, route_strengthening=False)
-    result = solve_exact(p, time_limit=10)
+    result = solve_exact(p, time_limit=10, partition_presolve=True)
     if not cost:
         expected = enumerate_tiny(base)
         if math.isinf(expected):
@@ -108,7 +108,7 @@ def test_truncated_enumeration_is_discarded_and_complete_model_still_solves(monk
     def incomplete(*args, **kwargs):
         raise TimeoutError('Deliberately interrupted enumeration')
     monkeypatch.setattr(rp, 'enumerate_trips', incomplete)
-    result = solve_exact(tiny_problem(3, 2), time_limit=5)
+    result = solve_exact(tiny_problem(3, 2), time_limit=5, partition_presolve=True)
     assert result['info']['proven_optimal'] and result['audit']['valid']
     info = result['info']['route_strengthening']
     assert info['applied'] and not info['complete_library']
@@ -121,7 +121,7 @@ def test_pilot_failure_never_removes_full_model_solutions(monkeypatch):
     base = tiny_problem(3, 2)
     p = SingleBatchCostInstance(base.network, base.orders, base.operating_policy, synthetic_profile())
     monkeypatch.setattr(rp, 'prepare_start', lambda *a, **kw: dict(supplied=False, reason='no_pilot_solution'))
-    result = solve_exact(p, time_limit=5)
+    result = solve_exact(p, time_limit=5, partition_presolve=True)
     assert result['info']['proven_optimal'] and result['audit']['valid']
     assert result['info']['internal_start']['reason'] == 'no_pilot_solution'
     assert not result['info']['mip_start_supplied']
@@ -147,7 +147,7 @@ def test_multiple_boxes_and_refined_integer_clocks_keep_the_original_optimum(ref
     p = SingleBatchCostInstance(base.network, orders, policy, synthetic_profile())
     p._travel = {key: value*scale for key, value in base._travel.items()}
     plain = solve_exact(p, time_limit=5, route_strengthening=False)
-    result = solve_exact(p, time_limit=5)
+    result = solve_exact(p, time_limit=5, partition_presolve=True)
     assert plain['info']['proven_optimal'] and result['info']['proven_optimal']
     assert result['info']['objective'] == pytest.approx(plain['info']['objective'])
     assert result['audit']['valid'] and result['audit']['periodic_replay']['valid']
@@ -174,7 +174,7 @@ def test_optimal_relaxation_cannot_publish_a_proof_without_a_full_model_solution
 
     monkeypatch.setattr(milp_solver, 'build_model', mark_main)
     monkeypatch.setattr(gp.Model, 'optimize', no_main_solution)
-    result = solve_exact(tiny_problem(3, 2), time_limit=5)
+    result = solve_exact(tiny_problem(3, 2), time_limit=5, partition_presolve=True)
     assert any(site['assignment'].get('native_status') == gp.GRB.OPTIMAL
                for site in result['info']['route_strengthening']['sites'].values())
     assert result['info']['status'] == 'TIME_LIMIT'
@@ -184,7 +184,7 @@ def test_optimal_relaxation_cannot_publish_a_proof_without_a_full_model_solution
 def test_failed_final_audit_cancels_native_proof_even_with_route_bound(monkeypatch):
     from models.routing.model_3.exact import milp_solver
     monkeypatch.setattr(milp_solver, 'audit_solution', lambda *a: dict(valid=False, errors=['failed']))
-    result = solve_exact(tiny_problem(3, 2), time_limit=5)
+    result = solve_exact(tiny_problem(3, 2), time_limit=5, partition_presolve=True)
     assert result['info']['status'] == 'AUDIT_FAILED'
     assert not result['info']['proven_optimal'] and result['info']['objective'] is None
 
@@ -221,7 +221,7 @@ def test_partial_site_keeps_other_sites_complete_bounds(monkeypatch):
 
     monkeypatch.setattr(rp, 'enumerate_trips', partial)
     p = tiny_problem(3, 2)
-    result = solve_exact(p, time_limit=10)
+    result = solve_exact(p, time_limit=10, partition_presolve=True)
     info = result['info']['route_strengthening']
     assert result['info']['proven_optimal'] and result['audit']['valid']
     assert info['applied'] and not info['complete_library']
@@ -289,7 +289,7 @@ def test_partial_enumeration_can_generate_a_start_without_supplying_its_bound(mo
     monkeypatch.setattr(rp, 'enumerate_trips', partial)
     base = tiny_problem(3, 2)
     p = SingleBatchCostInstance(base.network, base.orders, base.operating_policy, synthetic_profile())
-    result = solve_exact(p, time_limit=10)
+    result = solve_exact(p, time_limit=10, partition_presolve=True)
     info = result['info']
     assert info['proven_optimal'] and result['audit']['valid']
     assert not info['route_strengthening']['complete_library']

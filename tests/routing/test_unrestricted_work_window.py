@@ -211,7 +211,8 @@ def test_free_assignment_moves_the_release_requirement_to_the_new_warehouse():
     assert fixed.e1_loading_start(batch, ['S']) == 1200
 
 
-@pytest.mark.parametrize(('flags', 'objective'), [([], 'total_cost'), (['--pool-caps', '7'], 'transport')])
+@pytest.mark.parametrize(('flags', 'objective'), [([], 'total_cost'), (['--pool-caps', '7'], 'total_cost'),
+     (['--objective-mode', 'transport', '--pool-caps', '7'], 'transport')])
 def test_m6_cli_uses_total_cost_for_a_regular_run(monkeypatch, flags, objective):
     from cli import no_batch
 

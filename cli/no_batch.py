@@ -1,4 +1,4 @@
-"""Model 6 runs and epsilon-constraint transport/container frontier."""
+"""Model 6 runs and objective-preserving container-cap sweeps."""
 import argparse
 import csv
 from datetime import datetime
@@ -21,28 +21,39 @@ def write_json(path,value):
     path.write_text(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
 
 
-def share_frontier_incumbents(problem,points,results):
-    """A smaller-pool feasible plan is also usable at a larger pool cap.
-
-Keep each native run unchanged. Only the summary's best known upper bound is
-shared; a restricted-point proof is never promoted to a different point.
-"""
+def share_frontier_incumbents(problem, points, results):
+    """Compare feasible schedules by the requested objective, never transfer proofs."""
     from models.common.no_batch.audit import audit_solution
-    for point,own in zip(points,results):
-        point['search_status']=point['status']
-        point['search_transport_cost']=point['transport_cost']
-        point['source_pool_cap']=point['pool_cap']
-        choices=[(r['audit']['transport_cost'],r.get('container_pool_size'),i,r)
-                 for i,r in enumerate(results) if r.get('feasible') and r.get('container_pool_size',problem.total+1)<=point['pool_cap']]
-        if not choices:continue
-        cost,pool,index,best=min(choices,key=lambda x:(x[0],x[1]))
-        if point['transport_cost'] is None or cost<point['transport_cost']-1e-8:
-            checked=audit_solution(problem.with_options(pool_max=point['pool_cap']),best)
-            if not checked['valid']:raise RuntimeError('Shared frontier incumbent failed audit')
-            if point['proven_infeasible'] or point['proven_optimal']:
-                raise RuntimeError('Feasible incumbent contradicts an exact frontier certificate')
-            point.update(actual_pool=pool,transport_cost=cost,status='FEASIBLE_SHARED',
-                         source_pool_cap=points[index]['pool_cap'])
+
+    candidates = []
+    for index, result in enumerate(results):
+        if not result.get('feasible'):
+            continue
+        source = problem.with_options(pool_max=points[index]['pool_cap'])
+        checked = audit_solution(source, result)
+        if not checked['valid']:
+            raise RuntimeError('Frontier incumbent failed independent audit')
+        candidates.append((checked['objective'], checked['minimum_pool_for_schedule'],
+                           checked['transport_cost'], index))
+    for point, own in zip(points, results):
+        native = own.get('audit', {}).get('objective') if own.get('feasible') else None
+        point.update(objective=problem.objective_mode, objective_value=native,
+                     search_status=point['status'], search_objective_value=native,
+                     search_transport_cost=point['transport_cost'], source_pool_cap=point['pool_cap'])
+        # All inputs except the upper limit are shared, including the fee schedule.
+        choices = [c for c in candidates if c[1] <= point['pool_cap']]
+        if not choices:
+            continue
+        value, pool, transport, index = min(choices)
+        if native is not None and value >= native - 1e-8:
+            continue
+        if point['proven_infeasible'] or point['proven_optimal']:
+            raise RuntimeError('Feasible incumbent contradicts an exact frontier certificate')
+        checked = audit_solution(problem.with_options(pool_max=point['pool_cap']), results[index])
+        if not checked['valid']:
+            raise RuntimeError('Shared frontier incumbent failed independent audit')
+        point.update(actual_pool=pool, transport_cost=transport, objective_value=value,
+                     status='FEASIBLE_SHARED', source_pool_cap=points[index]['pool_cap'])
     return points
 
 
@@ -86,17 +97,23 @@ def run_case(config,fleet,*,output=None,case_path=None,pool_caps=None,initial_re
                     alns_time=config.get('alns_time',120),alns_iter=config.get('alns_iter',5000),seed=config.get('seed',42),
                     exact_time=config.get('exact_time',60))
         if kwargs['method']=='exact':
-            kwargs.update(exact_backend=config.get('exact_backend','highs'),milp_options=config.get('milp_options'))
+            kwargs.update(exact_backend=config.get('exact_backend','gurobi'),milp_options=config.get('milp_options'))
         elif previous is not None and previous.get('container_pool_size',problem.total)<=cap:
             kwargs['initial_result']=previous
-        result=solve_routing(**kwargs);results.append(result)
+        result = solve_routing(**kwargs)
+        if result.get('feasible'):
+            from models.common.no_batch.audit import audit_reported_solution
+            checked = audit_reported_solution(selected, result)
+            if not checked['valid']:
+                raise RuntimeError(f"M6 results disagree with independent replay: {checked['errors'][:3]}")
+            result['audit'] = checked
+        results.append(result)
         result_path=out/('result.json' if pool_caps is None else f'pool_{cap}.json')
         write_json(result_path,result)
         row=dict(pool_cap=cap,actual_pool=result.get('container_pool_size'),transport_cost=result.get('info',{}).get('transport_cost'),
                  status=result['info']['status'],proven_optimal=result['info']['proven_optimal'],
                  proven_infeasible=result['info']['proven_infeasible'],runtime=result['info']['runtime'])
-        if pool_caps is None:
-            row.update(objective=problem.objective_mode, objective_value=result['info'].get('objective'))
+        row.update(objective=problem.objective_mode, objective_value=result['info'].get('objective'))
         frontier.append(row)
         print(json.dumps(row,ensure_ascii=False))
         if result.get('feasible'):previous=result
@@ -135,8 +152,8 @@ def main(argv=None):
     parser.add_argument('--e1-max-trips',type=int,help='Optional restriction; default safe total-demand bound')
     parser.add_argument('--milp-threads',type=int)
     parser.add_argument('--initial-result',help='Independently audited M6 JSON for ALNS')
-    parser.add_argument('--frontier',action='store_true',help='Transport frontier for Q,Q-1,...,1; budget is per point')
-    parser.add_argument('--pool-caps',type=int,nargs='+',help='Explicit transport frontier caps; budget is per point')
+    parser.add_argument('--frontier',action='store_true',help='Sweep pool caps using the selected objective (total_cost by default); budget per point')
+    parser.add_argument('--pool-caps',type=int,nargs='+',help='Explicit caps using the selected objective; budget per point')
     parser.add_argument('--no-snapshot',dest='source_snapshot',action='store_false',default=None,
                         help='Skip copying source_snapshot/ (hashes and git metadata are still saved)')
     parser.add_argument('--output')
@@ -155,23 +172,23 @@ def main(argv=None):
     else:
         config.setdefault('no_work_window', True)
     if config.get('exact_backend') not in ('highs','gurobi'):
-        config['exact_backend']='highs'
+        config['exact_backend']='gurobi'
     for arg,key in (('solver','solver'),('exact_backend','exact_backend'),('exact_time','exact_time'),
                     ('time','alns_time'),('iterations','alns_iter'),('seed','seed'),('economic_config','economic_config')):
         if getattr(args,arg) is not None:config[key]=getattr(args,arg)
     options=dict(config.get('no_batch_options',{}))
     for arg,key in (('pool_max','pool_max'),('objective_mode','objective'),('transport_budget','transport_budget'),('e1_max_trips','e1_max_trips_per_vehicle')):
         if getattr(args,arg) is not None:options[key]=getattr(args,arg)
+    if args.frontier or args.pool_caps:
+        options['objective'] = args.objective_mode or 'total_cost'
     options.setdefault('objective', 'total_cost')
-    if (args.frontier or args.pool_caps) and args.objective_mode is None and options.get('objective') == 'total_cost':
-        options['objective'] = 'transport'
     config['no_batch_options']=options
     if args.milp_threads is not None:config['milp_options']={'threads':args.milp_threads}
     if args.initial_result and config.get('solver')=='exact':raise ValueError('--initial-result is for ALNS')
     initial=json.loads(resolve_project_path(args.initial_result).read_text(encoding='utf-8')) if args.initial_result else None
     if args.frontier and args.pool_caps:raise ValueError('Choose --frontier or --pool-caps')
-    if (args.frontier or args.pool_caps) and options.get('objective','transport')!='transport':
-        raise ValueError('A transport frontier requires objective-mode transport')
     caps=args.pool_caps
-    if args.frontier:caps=list(range(load_instance(config,fleet).total,0,-1))
+    if args.frontier:
+        problem = load_instance(config, fleet)
+        caps = list(range(min(problem.total, problem.pool_max), 0, -1)) or [0]
     return run_case(config,fleet,case_path=case_path,output=args.output,pool_caps=caps,initial_result=initial)

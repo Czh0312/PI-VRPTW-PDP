@@ -85,7 +85,8 @@ def _identity(problem, result):
 
 
 def solve_unified_milp(problem, *, build_fixed, extract_fixed, time_limit=60, seed=42,
-                       verbose=False, milp_options=None, count_screening=False, count_certificate=None):
+                       verbose=False, milp_options=None, count_screening=False, count_certificate=None,
+                       assemble=build_unified_model):
     validate_budget(time_limit, seed)
     options = MilpOptions.resolve(milp_options)
     begun = time.perf_counter()
@@ -112,7 +113,7 @@ def solve_unified_milp(problem, *, build_fixed, extract_fixed, time_limit=60, se
         return result
 
     try:
-        model, context = build_unified_model(problem, build_fixed=build_fixed, verbose=verbose,
+        model, context = assemble(problem, build_fixed=build_fixed, verbose=verbose,
                                              deadline=begun+time_limit,
                                              compact_e2=options.formulation == 'compact',
                                              count_screening=count_screening, count_certificate=count_certificate)
@@ -129,6 +130,8 @@ def solve_unified_milp(problem, *, build_fixed, extract_fixed, time_limit=60, se
         info = read_milp_info(model, proof_scope=scope, build_time=build_time)
         info.update(built_batch_counts=list(context['blocks']),
                     screened_batch_counts=context['screened_counts'])
+        if 'clock_groups' in context:
+            info['clock_groups'] = context['clock_groups']
         result['info'] = info
         extraction_begun = time.perf_counter()
         if model.SolCount:

@@ -170,6 +170,7 @@ def run_case(config, fleet, *, case_path=None, output=None, snapshot=None):
                                    exact_backend=config.get('exact_backend'), seed=config.get('seed', 42),
                                    exact_strategy=config.get('exact_strategy'), milp_options=config.get('milp_options'),
                                    m4_strengthening=config.get('m4_strengthening'),
+                                   m5_calendar_start=config.get('m5_calendar_start'),
                                    initial_result=load_json(config['initial_joint_result']) if config.get('initial_joint_result') else None)
         if result['info'].get('objective') is not None:
             result['audit'] = audit_solution(instance, result)

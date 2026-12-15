@@ -32,8 +32,10 @@ from models.routing.model_5.exact.objective import set_cost_objective
 
 
 def build_model(problem, *, verbose=False, deadline=None, compact_e2=None, strengthening='physical_time',
-                preprocessing=False, vehicle_symmetry=False):
+                preprocessing=False, vehicle_symmetry=False, fleet_paths=False):
     validate_strengthening(strengthening)
+    if not isinstance(fleet_paths, bool):
+        raise ValueError('fleet_paths must be boolean')
     from models.routing.model_5.exact.preprocessing import validate_preprocessing_options
     validate_preprocessing_options(preprocessing, vehicle_symmetry)
     require_fixed_calendar(problem)
@@ -133,13 +135,18 @@ def build_model(problem, *, verbose=False, deadline=None, compact_e2=None, stren
         returned, q_expected = add_cutoff_quantity_constraints(parameters, variables)
         variables.pickup_returns = returned
         variables.expected_returns = q_expected
-        symmetry_rows = add_second_echelon_constraints(
-            parameters,
-            variables,
-            causal_limit=causal_limit,
-            make_route=make_route,
-            vehicle_symmetry=vehicle_symmetry,
-        )
+        if fleet_paths:
+            from .fleet_paths import add_fleet_paths
+            add_fleet_paths(parameters, variables, budget)
+            symmetry_rows = 0  # Physical vehicle labels are absent from the E2 path cover.
+        else:
+            symmetry_rows = add_second_echelon_constraints(
+                parameters,
+                variables,
+                causal_limit=causal_limit,
+                make_route=make_route,
+                vehicle_symmetry=vehicle_symmetry,
+            )
         add_task_and_return_coverage_constraints(parameters, variables)
         add_inventory_constraints(
             parameters,
@@ -163,6 +170,7 @@ def build_model(problem, *, verbose=False, deadline=None, compact_e2=None, stren
             parameters=parameters,
             variables=variables,
             **routes,
+            e2_paths=variables.e2_paths,
             assignments=y,
             activation=z,
             pool=N,

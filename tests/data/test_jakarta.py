@@ -73,8 +73,21 @@ def test_dataset_calendar_and_monetary_rates_through_public_entry(number):
     assert problem.cost_profile.config['currency'] == 'CNY'
     assert problem.cost_profile.rates['single_use_package_price'] == 3.1
     assert problem.cost_profile.rates['container_price'] == 14
-    assert problem.cost_profile.wear_cost_per_use == pytest.approx(0.28)
-    assert problem.cost_profile.evidence_hash
+    if number in (1, 3, 5, 6):
+        bill = problem.cost_profile
+        assert not bill.charges_work
+        assert bill.wear_cost_per_use == 0
+        assert bill.rates['container_pool_cost_per_period'] == pytest.approx(.28)
+        assert bill.rates['cleaning_cost_per_return'] == pytest.approx(.10)
+        for level in ('e1', 'e2'):
+            assert bill.rates[level + '_vehicle_cost_per_cycle'] == 0
+            assert bill.rates[level + '_work_cost_per_minute'] == 0
+        legacy = load({**config, 'economic_config': str(ROOT / 'economic.json')}, fleet)
+        assert legacy.cost_profile.charges_work
+    else:
+        legacy = problem
+    assert legacy.cost_profile.wear_cost_per_use == pytest.approx(0.28)
+    assert legacy.cost_profile.evidence_hash
     if number == 6:
         fixed = load({**config, 'no_work_window': False}, fleet).operating_policy
         assert (fixed.minutes(fixed.cycle_start), fixed.minutes(fixed.cycle_end)) == (420, 1860)

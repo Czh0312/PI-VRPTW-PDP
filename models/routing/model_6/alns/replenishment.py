@@ -107,6 +107,7 @@ def _build(problem, loads, reverse, parallel, deadline):
     trucks = [p.cycle_start] * fleet.e1_count
     trips = [0] * fleet.e1_count
     local = defaultdict(lambda: [[] for _ in range(fleet.e2_per_sat_count)])
+    sweeps = defaultdict(list)
     ready = {}
     clean, anchor = p.cycle_start, None
     for kind, orders in loads:
@@ -155,6 +156,7 @@ def _build(problem, loads, reverse, parallel, deadline):
             now += problem.travel(prev, site)
             if not delivery:
                 now = max(now, due[site])
+                sweeps[site].append((now, route))
             now += problem.service(site)
             if delivery and _serve(problem, site, sites[site], kind, now, ready, local[site]) is None:
                 return None
@@ -169,6 +171,27 @@ def _build(problem, loads, reverse, parallel, deadline):
     for vehicles in local.values():
         for slots in vehicles:
             state.routes['e2'].extend(route for _, _, route in slots)
+    # A van inserted into an earlier free slot can now be ready for a
+    # preceding collection. Send its whole return on the first eligible truck.
+    # Preserve stop order. The normal evaluation rebuilds clocks and capacity.
+    for site, visits in sweeps.items():
+        if len(visits) < 2:
+            continue
+        ready_at = {oid: free - p.e2_turnaround_time for slots in local[site]
+                    for _, free, van in slots for oid, k in van.actions if k == 'p'}
+        visits.sort(key=lambda v: v[0])
+        for index, (tick, truck) in enumerate(visits[:-1]):
+            for _, later in visits[index+1:]:
+                move = [a for a in later.actions if a[0] in ready_at and ready_at[a[0]] <= tick]
+                if not move:
+                    continue
+                position = next((j for j, a in enumerate(truck.actions) if a[0] in ready_at), None)
+                if position is None:
+                    continue
+                truck.actions[position:position] = move
+                later.actions[:] = [a for a in later.actions if a not in move]
+    if any(not r.actions or not capacity_ok(problem, r) for r in state.routes['e1']):
+        return None
     return state
 
 

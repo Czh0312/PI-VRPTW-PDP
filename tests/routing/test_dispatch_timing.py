@@ -22,7 +22,8 @@ from tools.data.build_jakarta import ROOT
 
 def problem(model):
     load = load6 if model == 6 else load_instance
-    return load(*load_routing_case(ROOT / 'small/CS1_007.csv', model=model))
+    config, fleet = load_routing_case(ROOT / 'small/CS1_007.csv', model=model)
+    return load({**config, 'economic_config': str(ROOT / 'economic.json')}, fleet)
 
 
 def saved(model):
@@ -90,7 +91,11 @@ def test_m6_seed_cost_and_first_decode_use_the_actual_input_prices():
 @pytest.mark.parametrize('mode', ['total_cost', 'transport', 'min_pool'])
 def test_m6_preserves_seed_even_if_no_time_remains_and_ignores_claims(mode):
     p = problem(6).with_options(objective=mode)
-    seed = saved(6)
+    # The archived M6 schedule interleaves deliveries and collections.
+    # Reject it, then test preservation with the feasible M5 migration.
+    with pytest.raises(ValueError, match='E1_PHASE_VIOLATION'):
+        solve_alns(p, max_time=1e-12, initial_result=saved(6))
+    _, seed = migrate_cycle_result(problem(5), saved(5))
     seed.update(info={'objective': -10, 'proven_optimal': True}, cost={'total': -10},
                 audit={'valid': False}, feasible=False, economic_profile_hash='outdated')
     before = deepcopy(seed)
@@ -106,7 +111,7 @@ def test_m6_preserves_seed_even_if_no_time_remains_and_ignores_claims(mode):
 
 
 def test_m6_invalid_warm_start_is_never_returned():
-    seed = saved(6)
+    _, seed = migrate_cycle_result(problem(5), saved(5))
     seed['e2_trips'][0]['events'][0]['start'] = 0
     with pytest.raises(ValueError, match='failed independent audit'):
         solve_alns(problem(6), max_time=1, initial_result=seed)

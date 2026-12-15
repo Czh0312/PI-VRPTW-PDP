@@ -54,6 +54,7 @@ def solve_variable_count(variable, *, max_time, max_iterations, seed, initial_re
                 proof_scope='necessary_temporal_assignment_domain', domain_certificate=certificate,
                 runtime=time.perf_counter()-begun, iterations=0)
             return result
+    cold_start = initial_result is None
     warm_iterations = 0
     if initial_result is None and len(parent.orders) <= 16 and max_iterations > 0:
         from models.routing.model_5.alns.fixed_calendar_search import solve_alns as solve_fixed_calendar
@@ -250,6 +251,31 @@ def solve_variable_count(variable, *, max_time, max_iterations, seed, initial_re
             remember(score, bounds, assignment, state, candidate, 0, "calendar_construction")
             if state is None:
                 break
+    wave_attempts = wave_feasible = 0
+    wave_best = None
+    if (cold_start and max_iterations > 0
+            and (k > 1 or parent.cost_profile.rates['e2_work_cost_per_minute'] > 0)):
+        from .wave_seeds import wave_seeds
+
+        # Keep the old starts. Only an audited improvement can replace one.
+        limit = min(search_deadline, time.perf_counter() + min(.25, max_time * .12))
+        for bounds, assignment, state in wave_seeds(variable, limit):
+            if time.perf_counter() >= limit:
+                break
+            child, initializer = context(bounds)
+            if any(bid not in child.legal_batches[oid] for oid, bid in assignment.items()):
+                continue
+            cuts = {bid: min(hi, max(lo, state['cutoffs'][bid]))
+                    for bid, (lo, hi) in child.cutoff_bounds.items()}
+            state['cutoffs'] = child.proposed_cutoffs(cuts)
+            wave_attempts += 1
+            score, candidate, _ = initializer(assignment, state)
+            if candidate is None:
+                continue
+            wave_feasible += 1
+            wave_best = score if wave_best is None else min(wave_best, score)
+            if remember(score, bounds, assignment, state, candidate, 0, "joint_wave_seed"):
+                current = Evaluation(score, (bounds, assignment, state), candidate)
     if current is None:
         current = Evaluation(penalty * 100, (parent.balanced_boundaries(k), None, None), None)
     boundary_ops = ["shift_boundary", "align_boundary"] if k > 1 or parent.no_work_window else []
@@ -354,6 +380,7 @@ def solve_variable_count(variable, *, max_time, max_iterations, seed, initial_re
         route_polish_improvements=route_polish_improvements,
         calendar_polish_evaluations=calendar_polish_evaluations,
         calendar_polish_improvements=calendar_polish_improvements,
+        wave_seed_attempts=wave_attempts, wave_seed_feasible=wave_feasible, wave_seed_best=wave_best,
         operator_attempts=weights.attempts,
         operator_improvements=weights.improvements,
         operator_weights=weights.weights,

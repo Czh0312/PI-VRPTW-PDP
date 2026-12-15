@@ -92,7 +92,7 @@ def test_boxes_are_reserved_at_loading_start_not_departure():
     assert 'POOL_LIMIT' in codes(audit_solution(p.with_options(pool_max=1),r))
 
 
-def test_paid_mixed_trip_moves_its_issue_time_with_the_pickup_first_departure():
+def test_pickup_then_delivery_on_one_truck_is_illegal_with_or_without_payroll():
     base = tiny(objective='total_cost')
     paid = NoBatchInstance(base.network, base.orders, base.operating_policy, base.options,
                            economic_config={**base.cost_profile.config, 'e1_work_cost_per_minute': 1})
@@ -100,13 +100,17 @@ def test_paid_mixed_trip_moves_its_issue_time_with_the_pickup_first_departure():
     state.routes['e1'] = [Route('e1', 'D', 0, actions) for actions in (
         [('a', 'd')], [('a', 'p'), ('b', 'd')], [('b', 'p')])]
     state.reuse = []
-    earliest, retimed = evaluate(base, state), evaluate(paid, state)
-    old, new = (v['result']['e1_trips'][1] for v in (earliest, retimed))
-    assert old['events'] == new['events'] and old['return_complete'] == new['return_complete']
-    assert earliest['issue']['b'] == 6
-    assert retimed['issue']['b'] == new['loading_start'] == 15
-    assert new['departure'] == 17 and new['events'][0]['start'] == 18
-    assert retimed['result']['audit']['periodic_replay']['valid']
+    assert evaluate(base, state) is None
+    assert evaluate(paid, state) is None
+    raw = hand_result(base)
+    trip, second = raw['e1_trips']
+    trip['events'].append(second['events'].pop(0))
+    trip['return_complete'] = trip['events'][-1]['start'] + 3
+    assert 'E1_PHASE_VIOLATION' in codes(audit_solution(base, raw))
+    # The same split as pure delivery / pure collection / next delivery is legal.
+    state.routes['e1'] = [Route('e1', 'D', 0, [a]) for a in
+                          [('a', 'd'), ('a', 'p'), ('b', 'd'), ('b', 'p')]]
+    assert evaluate(base, state)['result']['feasible']
 
 
 def test_empty_available_only_after_small_vehicle_unloading():
@@ -159,6 +163,24 @@ def test_exact_min_pool_and_proven_infeasibility():
     assert r['info']['proven_infeasible'] and not r['feasible'],r
 
 
+def test_exact_can_reuse_a_box_on_the_boundary_between_mandatory_intervals():
+    base = tiny(pool=1, objective='total_cost')
+    first, second = base.orders
+    problem = NoBatchInstance(
+        base.network,
+        [replace(first, delivery_window=(10, 10), pickup_window=(13, 13)),
+         replace(second, delivery_window=(30, 30), pickup_window=(33, 33))],
+        base.operating_policy,
+        base.options,
+    )
+
+    result = solve_exact(problem, time_limit=10)
+    assert result['info']['proven_optimal'] and result['audit']['periodic_replay']['valid'], result
+    assert result['container_pool_size'] == 1
+    first_trip, second_trip = result['e1_trips']
+    assert first_trip['return_complete'] + problem.operating_policy.cleaning_duration == second_trip['loading_start']
+
+
 @pytest.mark.parametrize('objective', ['transport','min_pool'])
 def test_alns_finds_reuse_without_exact_imports(objective):
     p=tiny(pool=1,objective=objective)
@@ -179,6 +201,33 @@ def test_alns_failure_does_not_claim_infeasibility():
 def test_audited_warm_start_preserves_reuse():
     p=tiny(pool=1);r=solve_alns(p,max_time=.2,max_iterations=0,initial_result=hand_result(p))
     assert r['feasible'] and r['container_pool_size']==1
+
+
+def test_l01_cold_start_builds_a_feasible_plan_before_search():
+    from models.common.no_batch import load_instance
+    from tools.configuration.loader import load_routing_case
+
+    problem = load_instance(*load_routing_case('L01', model=6, use_pool_config=False))
+    result = solve_alns(problem, max_time=3, max_iterations=0, seed=42)
+    assert result['info']['status'] == 'FEASIBLE', result['info']
+    assert result['audit']['periodic_replay']['valid']
+
+
+def test_inserting_the_first_delivery_rechecks_preparation_time():
+    from models.routing.model_6.alns.construction import local_windows_ok, priority
+    from models.routing.model_6.alns.neighborhoods import _InsertionRoute
+
+    base = tiny(e2_dispatch_prep_time=20)
+    problem = NoBatchInstance(base.network, [replace(base.orders[0], pickup_window=(15, 18)), base.orders[1]],
+                              base.operating_policy, base.options)
+    route = Route('e2', 'S', 0, [('a', 'p')])
+    action = ('b', 'd')
+    targets = {a: priority(problem, 'e2', a) for a in [*route.actions, action]}
+    assert local_windows_ok(problem, route)
+    cached = _InsertionRoute(problem, route, targets)
+    options = list(cached.positions(problem, action, targets[action], problem.fleet.e2_weight_cap,
+                                    problem.fleet.e2_volume_cap))
+    assert options == []
 
 
 def test_m6_model_entry_and_algorithm_isolation():
@@ -223,16 +272,38 @@ def test_migrate_consolidated_single_batch_schedule():
     assert new.operating_policy.repeat_interval == 1440
 
 
-def test_partial_collection_leaves_other_empty_boxes_at_satellite():
+def test_pickup_must_include_every_box_unloaded_by_its_start():
     p=tiny()
     state=State(dict(e1=[Route('e1','D',0,[('a','d'),('b','d')]),
                         Route('e1','D',0,[('a','p')]),Route('e1','D',0,[('b','p')])],
                      e2=[Route('e2','S',0,[('a','d'),('a','p'),('b','d'),('b','p')])]))
-    value=evaluate(p,state)
-    assert value and value['result']['feasible']
-    ledger=value['result']['audit']['container_ledger']
-    assert any(row['states']['sat_empty:S']==1 for row in ledger)
-    assert len(value['result']['e1_trips'])==3
+    # Both empties arrive on one van. A pickup may not split that return.
+    assert evaluate(p, state) is None
+    state.routes['e1'][-2:] = [Route('e1', 'D', 0, [('a','p'), ('b','p')])]
+    result = evaluate(p, state)['result']
+    pickup = result['e1_trips'][-1]['events'][0]
+    assert pickup['start'] == result['e2_trips'][0]['return_complete']
+    assert audit_solution(p, result)['valid']
+    pickup.update(order_ids=['a'], quantity=1)
+    result['e1_trips'][-1]['events'].append(dict(pickup, order_ids=['b'], start=pickup['start']+1))
+    assert 'E1_INCOMPLETE_COLLECTION' in codes(audit_solution(p, result))
+
+
+def test_exact_rejects_partial_pickup_but_allows_a_later_van_return():
+    from models.routing.model_6.exact.formulation import build_model
+    p = tiny()
+    for joint, feasible in [(True, False), (False, True)]:
+        model, ctx = build_model(p)
+        for layer in ('e1', 'e2'):
+            for i, route in enumerate(ctx['routes'][layer]):
+                for (oid, kind), variable in route['assignments'].items():
+                    if layer == 'e1':
+                        trip = 0 if kind == 'd' else (1 if oid == 'a' else 2)
+                    else:
+                        trip = 0 if joint or oid == 'a' else 1
+                    model.eq(variable, int(i == trip))
+        raw = model.solve('gurobi', 10)
+        assert raw['status'] == ('OPTIMAL' if feasible else 'INFEASIBLE'), raw['status']
 
 
 def test_cli_saves_frontier_and_does_not_stop_on_unknown(monkeypatch,tmp_path):
@@ -304,21 +375,25 @@ def test_milp_can_represent_a_full_seven_order_reuse_schedule():
                 for event in trip['events']:
                     ids=event['order_ids'] if layer=='e1' else [event['order_id']]
                     actions.extend((oid,event['kind']) for oid in ids)
-                if layer=='e1':actions.sort(key=lambda a:(a[1]=='p',list(p.order_map).index(a[0])))
                 for a,x in r['assignments'].items():model.eq(x,int(a in actions))
-                for a,x in r['first'].items():model.eq(x,int(a==actions[0]))
-                for a,x in r['last'].items():model.eq(x,int(a==actions[-1]))
-                selected_arcs=set(zip(actions,actions[1:]))
+                visits = {action: visit for visit, covered in r['visit_actions'].items() for action in covered}
+                sequence = [visits[action] for action in actions]
+                if layer == 'e1':
+                    # The single-satellite route can unload before collecting all of its empties.
+                    sequence = sorted(dict.fromkeys(sequence), key=lambda a: a[1] == 'p')
+                for a,x in r['first'].items():model.eq(x,int(a==sequence[0]))
+                for a,x in r['last'].items():model.eq(x,int(a==sequence[-1]))
+                selected_arcs=set(zip(sequence,sequence[1:]))
                 for a,x in r['arcs'].items():model.eq(x,int(a in selected_arcs))
-    raw=model.solve('highs',15)
+    raw=model.solve('gurobi',15)
     assert raw['x'] is not None,raw
     converted=extract_solution(context,raw['x'])
     checked=audit_solution(p,converted)
     assert checked['valid'],checked['errors']
 
 
-@pytest.mark.parametrize('cap,expected',[(1,.4+.2*2**.5),(2,.4+.1*2**.5)])
-def test_two_satellite_exact_with_interleaved_first_echelon_service(cap,expected):
+@pytest.mark.parametrize('cap,expected',[(1,.4+.2*2**.5),(2,.6)])
+def test_two_satellite_exact_delivers_before_collecting(cap,expected):
     p=tiny(pool=cap)
     nodes=dict(p.network.nodes)
     nodes['T']=Satellite('T',1,1,1)
@@ -326,9 +401,40 @@ def test_two_satellite_exact_with_interleaved_first_echelon_service(cap,expected
     network=ProblemInstance(nodes,dict(E1_vehicle_count=1,vehicles_per_satellite=1,
                           E1_Qk=10,E1_Ck=10,E2_Qv=10,E2_Cv=10,container_weight=1,container_volume=1))
     p=NoBatchInstance(network,[p.orders[0],replace(p.orders[1],satellite='T',customer='C2')],p.operating_policy,p.options)
+    from models.routing.model_6.exact.formulation import build_model
+    _, ctx = build_model(p)
+    assert all((a[1], b[1]) != ('p','d') for route in ctx['routes']['e1'] for a,b in route['arcs'])
     r=solve_exact(p,time_limit=15)
     assert r['info']['proven_optimal'] and r['audit']['valid'],r
     assert r['info']['objective']==pytest.approx(expected)
+
+
+def test_nonmetric_exact_can_deliver_to_the_same_satellite_twice_on_one_trip():
+    base = tiny(pool=4, objective='total_cost')
+    nodes = dict(base.network.nodes)
+    nodes['B'] = Satellite('B', 1, 2, 1)
+    nodes['T'] = Satellite('T', 1, -2, 1)
+    for satellite, y in [('B', 2), ('T', -2)]:
+        customer = 'C' + satellite
+        nodes[customer] = Customer(customer, 2, y, 0, 1, (0, 120), (0, 120), satellite)
+    fleet = dict(E1_vehicle_count=1, vehicles_per_satellite=1, E1_Qk=10, E1_Ck=10,
+                 E2_Qv=10, E2_Cv=10, container_weight=1, container_volume=1)
+    order = replace(base.orders[0], delivery_window=(10, 20), pickup_window=(55, 75))
+    orders = [order, replace(order, id='a2'), replace(order, id='b', customer='CB', satellite='B'),
+              replace(order, id='t', customer='CT', satellite='T')]
+    problem = NoBatchInstance(ProblemInstance(nodes, fleet), orders, base.operating_policy,
+                              {**base.options, 'e1_max_trips_per_vehicle': 1})
+    sites = ('D', 'S', 'B', 'T')
+    for a in sites:
+        for b in sites:
+            if a != b:
+                problem._travel[a, b] = 1 if 'S' in (a, b) else 50
+
+    result = solve_exact(problem, time_limit=10)
+    assert result['info']['proven_optimal'] and result['audit']['periodic_replay']['valid'], result
+    assert not result['info']['grouped_e1_visits']
+    trip, = result['e1_trips']
+    assert sum(event['site_id'] == 'S' and event['kind'] == 'd' for event in trip['events']) == 2
 
 
 def test_frontier_shares_feasible_plans_without_transferring_proofs():

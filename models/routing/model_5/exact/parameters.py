@@ -31,6 +31,47 @@ def prepare_parameters(problem, *, compact_e2=None):
     return ModelParameters(problem, p, f, H, Q, compact_e2)
 
 
+def resolve_routing_cuts(problem, requested, shared_calendar, strengthening):
+    """Use static cuts by default for large cases with substantial reuse."""
+    if requested is not None:
+        if not isinstance(requested, bool) or (requested and not shared_calendar):
+            raise ValueError('routing_cuts must be boolean and requires shared_calendar when enabled')
+        return requested
+    if not shared_calendar or strengthening != 'physical_time' or len(problem.orders) < 50:
+        return False
+    # At the occupancy floor, would even two full batches fall short?
+    floor = max(problem.pool_min, necessary_time_bounds(problem)['pool_lower_bound'],
+                max(o.count for o in problem.orders))
+    return 2*floor < problem.total
+
+
+def resolve_calendar_options(problem, shared_calendar, routing_cuts, stock_timing, calendar_start=False):
+    """Keep the existing small-instance and explicitly unstrengthened baselines."""
+    if stock_timing is None:
+        stock_timing = routing_cuts and len(problem.orders) >= 50
+    if calendar_start is None:
+        calendar_start = stock_timing and len(problem.orders) >= 50
+    for name, option in (('stock_timing', stock_timing), ('calendar_start', calendar_start)):
+        if not isinstance(option, bool) or (option and not shared_calendar):
+            raise ValueError(f'{name} must be boolean and requires shared_calendar when enabled')
+    return stock_timing, calendar_start
+
+
+def resolve_transport_bounds(problem, requested, shared_calendar, routing_cuts, stock_timing,
+                             calendar_start=True):
+    """None defers the occupancy and size checks until the envelope is known."""
+    if requested is not None:
+        if not isinstance(requested, bool) or (requested and not shared_calendar):
+            raise ValueError('transport_bounds must be boolean and requires shared_calendar when enabled')
+        return requested
+    # A larger root LP can delay the first incumbent. Keep an explicitly
+    # cold solve on the existing benchmark by default. An explicit True
+    # above still allows matched cold comparisons. Build-only has no start.
+    if calendar_start and shared_calendar and routing_cuts and stock_timing and 50 <= len(problem.orders) <= 100:
+        return None
+    return False
+
+
 def necessary_time_bounds(problem):
     """Mandatory container occupancy and first-batch assignment implications.
 

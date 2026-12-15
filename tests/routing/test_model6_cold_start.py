@@ -51,7 +51,14 @@ def test_compact_seed_is_optional_under_capacity_pool_and_trip_limits():
     p.fleet.e1_weight_cap = 3  # two full boxes weigh four in total
     assert not list(consolidated_states(p))
     result = solve_alns(p, max_time=2, max_iterations=0)
-    assert result['audit']['valid'] and result['info']['initial_e1_trips'] > 2
+    # Two mixed delivery/collection trips are legal. What cannot fit is
+    # a single departure carrying both loaded boxes (4 > 3).
+    assert result['audit']['valid'] and result['audit']['periodic_replay']['valid']
+    assert result['info']['initial_e1_trips'] == len(result['e1_trips']) >= 2
+    loads = [[oid for event in trip['events'] if event['kind'] == 'd'
+              for oid in event['order_ids']] for trip in result['e1_trips']]
+    assert sorted(oid for load in loads for oid in load) == sorted(p.order_map)
+    assert all(sum(p.task(oid, 'd')[1] for oid in load) <= p.fleet.e1_weight_cap for load in loads)
 
 
 def test_replenishment_covers_shortfall_after_washing_before_search():
@@ -66,8 +73,14 @@ def test_replenishment_covers_shortfall_after_washing_before_search():
     assert result['audit']['container_balance'] == dict(issued=50, returned_to_depot=50)
 
 
+def priced_fleet():
+    # Keep fleet-compaction tests on the original per-vehicle charge.
+    config, fleet = load_routing_case(ROOT / 'medium/CS1_020.csv', model=6)
+    return load_instance({**config, 'economic_config': str(ROOT / 'economic.json')}, fleet)
+
+
 def test_single_trip_per_vehicle_uses_two_trucks_and_respects_turnaround():
-    p = jakarta().with_options(e1_max_trips_per_vehicle=1)
+    p = priced_fleet().with_options(e1_max_trips_per_vehicle=1)
     seed = next(consolidated_states(p))
     value = evaluate(p, seed)
     assert value['result']['audit']['e1_vehicle_count'] == 2
@@ -76,7 +89,7 @@ def test_single_trip_per_vehicle_uses_two_trucks_and_respects_turnaround():
 
 
 def test_vehicle_reuse_can_drop_an_unneeded_truck():
-    p = jakarta()
+    p = priced_fleet()
     seed = next(consolidated_states(p))
     seed.routes['e1'][1].vehicle = 1
     before = evaluate(p, seed)

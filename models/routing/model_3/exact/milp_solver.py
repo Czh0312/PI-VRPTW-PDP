@@ -14,13 +14,15 @@ from models.routing.model_3.exact.formulation import build_model
 
 
 def solve_milp(problem, time_limit=60, seed=42, verbose=False, *, milp_options=None,
-               route_strengthening=True, resource_flows=True):
+               route_strengthening=True, resource_flows=True, partition_presolve=False):
     """Solve the complete model, including free assignment where applicable."""
     validate_problem(problem, 3)
     validate_budget(time_limit, seed)
     options = MilpOptions.resolve(milp_options)
     if not isinstance(route_strengthening, bool):
         raise ValueError('route_strengthening must be boolean')
+    if not isinstance(partition_presolve, bool):
+        raise ValueError('partition_presolve must be boolean')
     if not isinstance(resource_flows, bool):
         raise ValueError('resource_flows must be boolean')
     if route_strengthening and (milp_options is None or
@@ -60,7 +62,9 @@ def solve_milp(problem, time_limit=60, seed=42, verbose=False, *, milp_options=N
     build_time = time.perf_counter()-begun
     try:
         strengthening_info = dict(applied=False, reason='disabled')
-        if route_strengthening:
+        # Auxiliary route models belong only to the explicit research comparison.
+        config['partition_presolve'] = partition_presolve
+        if route_strengthening and partition_presolve:
             from models.routing.model_3.exact.route_partition import strengthen
             remaining = max(0., begun+time_limit-time.perf_counter())
             strengthening_info = strengthen(problem, model, ctx,

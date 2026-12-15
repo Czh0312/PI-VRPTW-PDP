@@ -53,6 +53,8 @@ def main(argv=None):
                         help="直接MILP的等价表达，M3/M4默认compact，其余默认expanded")
     parser.add_argument('--m4-strengthening', choices=('none','bounds','capacity','combined','activation','capacity_activation'),
                         help='M4精确MILP的有效约束强化；默认none，其余为显式对照选项')
+    parser.add_argument('--m5-cold-start', action='store_true',
+                        help='M5 Gurobi 冷启动，保留库存时序约束并关闭批次日历初值')
     parser.add_argument("--time", type=float)
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--seed", type=int)
@@ -98,6 +100,10 @@ def main(argv=None):
     if not config.get('no_work_window') and config.get('legacy_operating_policy'):
         config['operating_policy'] = config['legacy_operating_policy']
         fleet = {**fleet, 'operating_policy': load_json(config['operating_policy'])}
+    if args.m5_cold_start:
+        if config['model'] != 5 or config.get('solver') != 'exact':
+            raise ValueError('--m5-cold-start requires M5 --solver exact')
+        config['m5_calendar_start'] = False
     if args.m4_strengthening is not None:
         if config['model'] != 4 or config.get('solver') != 'exact':
             raise ValueError('--m4-strengthening requires M4 --solver exact')

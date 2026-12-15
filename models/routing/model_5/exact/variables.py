@@ -29,6 +29,7 @@ class ModelVariables:
     expected_returns: dict = field(default_factory=dict)
     activation: dict = field(default_factory=dict)
     physical_vehicles: dict = field(default_factory=dict)
+    e2_paths: dict = field(default_factory=dict)
 
     def create_container_pool(self, problem):
         from gurobipy import GRB

@@ -1,6 +1,7 @@
 """Public solver numbers, case routing, and the boundary with historical cases."""
 from importlib import import_module
 import json
+from pathlib import Path
 from shutil import copyfile
 
 import pytest
@@ -52,8 +53,10 @@ def test_dataset_csv_uses_its_own_rates(tmp_path, monkeypatch):
         problem = (load_no_batch if model == 6 else load_instance)(config, fleet)
         assert problem.cost_profile.rates['e1_distance_cost_per_km'] == 0.6
     economic.unlink()
-    with pytest.raises(FileNotFoundError, match=r'alternate/economic\.json'):
-        load_instance(*load_routing_case(table, model=3))
+    for number, load in ((3, load_instance), (6, load_no_batch)):
+        with pytest.raises(FileNotFoundError) as missing:
+            load(*load_routing_case(table, model=number))
+        assert Path(missing.value.filename) == economic
 
 
 def test_same_unassigned_case_loads_fixed_and_free_warehouse_models():

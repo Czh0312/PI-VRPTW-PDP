@@ -32,28 +32,38 @@ def append_block(target, source, context, selector, *, prefix, deadline=None):
         raise ValueError('Expected a minimization model')
     old = source.getVars()
     mapped = {}
-    for v in old:
+    bounds = zip(old, source.getAttr('LB', old), source.getAttr('UB', old),
+                 source.getAttr('VType', old), source.getAttr('VarName', old))
+    for v, lb, ub, kind, name in bounds:
         check_deadline(deadline)
-        if (v.VType not in (GRB.BINARY, GRB.INTEGER, GRB.CONTINUOUS)
-                or not all(math.isfinite(b) and abs(b) < GRB.INFINITY for b in (v.LB, v.UB))
+        if (kind not in (GRB.BINARY, GRB.INTEGER, GRB.CONTINUOUS)
+                or not all(math.isfinite(b) and abs(b) < GRB.INFINITY for b in (lb, ub))
                 or source.getPWLObj(v)):
             raise ValueError('Each block variable needs finite bounds and a linear objective')
-        new = target.addVar(lb=min(0., v.LB), ub=max(0., v.UB),
-                            vtype=v.VType, name=prefix+v.VarName)
-        mapped[v.index] = new
-        target.addConstr(new >= v.LB*selector, name=prefix+f'lb_{v.index}')
-        target.addConstr(new <= v.UB*selector, name=prefix+f'ub_{v.index}')
+        index = v.index
+        new = target.addVar(lb=min(0., lb), ub=max(0., ub), vtype=kind, name=prefix+name)
+        mapped[index] = new
+        # A zero bound already holds in the variable domain for both selector values.
+        if lb:
+            target.addLConstr(new - lb*selector, GRB.GREATER_EQUAL, 0., name=prefix+f'lb_{index}')
+        if ub:
+            target.addLConstr(new - ub*selector, GRB.LESS_EQUAL, 0., name=prefix+f'ub_{index}')
 
     def expression(expr, *, homogeneous=False):
         value = gp.LinExpr([expr.getCoeff(i) for i in range(expr.size())],
                            [mapped[expr.getVar(i).index] for i in range(expr.size())])
-        value += expr.getConstant()*selector if homogeneous else expr.getConstant()
+        constant = expr.getConstant()
+        if constant:
+            value += constant*selector if homogeneous else constant
         return value
 
     for row in source.getConstrs():
         check_deadline(deadline)
-        target.addLConstr(expression(source.getRow(row))-row.RHS*selector,
-                          row.Sense, 0., name=prefix+row.ConstrName)
+        lhs = expression(source.getRow(row))
+        rhs = row.RHS
+        if rhs:
+            lhs.addTerms(-rhs, selector)
+        target.addLConstr(lhs, row.Sense, 0., name=prefix+row.ConstrName)
     for row in source.getGenConstrs():
         check_deadline(deadline)
         if row.GenConstrType != GRB.GENCONSTR_INDICATOR:
