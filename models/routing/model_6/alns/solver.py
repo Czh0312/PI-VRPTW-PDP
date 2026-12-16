@@ -15,11 +15,20 @@ from .window_seeds import window_seeds
 from .neighborhoods import DESTROY, FOCUSED, REPAIR, destroy, repair, mutate, short_route_proposals
 
 
-def solve_alns(problem, max_time=120, max_iterations=5000, seed=42, *, initial_result=None):
+def solve_alns(problem, max_time=120, max_iterations=5000, seed=42, *, initial_result=None, pool_search=True):
     if problem.model_number != 6:
         raise ValueError('M6 entry requires its own no-batch instance')
     if not math.isfinite(max_time) or max_time <= 0 or max_iterations < 0:
         raise ValueError('Invalid ALNS budget')
+    if type(pool_search) is not bool:
+        raise ValueError('pool_search must be boolean')
+    if problem.free_assignment:
+        from .assignment import search_assignments
+        return search_assignments(problem, max_time, max_iterations, seed, initial_result, _solve_fixed, pool_search)
+    return _solve_fixed(problem, max_time, max_iterations, seed, initial_result)
+
+
+def _solve_fixed(problem, max_time, max_iterations, seed, initial_result):
     begun = time.perf_counter()
     deadline = begun + max_time
     rng = random.Random(seed)
@@ -213,7 +222,7 @@ def solve_alns(problem, max_time=120, max_iterations=5000, seed=42, *, initial_r
                 lean_seed_count=lean_seed_count,
                 wave_seed_count=wave_count, wave_seed_feasible=wave_feasible, wave_seed_best=wave_best,
                 incumbent_history=history, objective_mode=problem.objective_mode,
-                pool_max=problem.pool_max, proven_optimal=False, proven_infeasible=False,
+                pool_max=problem.pool_max, free_assignment=False, proven_optimal=False, proven_infeasible=False,
                 restricted_trip_domain=problem.restricted_trip_domain)
     result = best['result'] if best else dict(schema_version=3, model=6, policy_version=VERSION,
                                              batch_mode='no_batch', e1_trips=[], e2_trips=[], feasible=False)

@@ -79,15 +79,19 @@ def run_case(config,fleet,*,output=None,case_path=None,pool_caps=None,initial_re
     for package in ('numpy','scipy','gurobipy'):
         try:versions[package]=version(package)
         except PackageNotFoundError:versions[package]=None
+    ownership = {o.id: o.satellite for o in problem.orders}
+    assignment_fields = (dict(input_order_satellites=ownership, assignment_mode='free')
+                         if problem.free_assignment else dict(order_satellites=ownership, assignment_mode='fixed'))
+    scope = 'Free customer assignment' if problem.free_assignment else 'Fixed assignment'
     write_json(out/'manifest.json',dict(model=6,config=config,fleet=fleet,python=sys.version,
                **git_provenance(),
                source_snapshot_copied=copy_snapshot,
                policy=problem.operating_policy.as_dict(),options=problem.options,package_versions=versions,
-               order_satellites={o.id: o.satellite for o in problem.orders},
+               **assignment_fields,
                economic_profile=problem.cost_profile.config,economic_profile_hash=problem.cost_profile.hash,
                source_sha256=source_sha256,
                input_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(set(inputs))},
-               scope='Fixed assignment; one container/order; no batches; all orders known; unlimited cleaning/storage'))
+               scope=scope+'; one container/order; no batches; all orders known; unlimited cleaning/storage'))
     if initial_result is not None:write_json(out/'initial_result.json',initial_result)
     caps=[problem.pool_max] if pool_caps is None else list(pool_caps)
     results=[];frontier=[];previous=initial_result
@@ -140,6 +144,11 @@ def main(argv=None):
     parser.add_argument('--iterations',type=int)
     parser.add_argument('--seed',type=int)
     parser.add_argument('--economic-config', help='每期成本参数')
+    assignment = parser.add_mutually_exclusive_group()
+    assignment.add_argument('--free-assignment', action='store_true', default=None,
+                            help='联合选择每位顾客的前置仓，同一顾客的全部订单送取同仓')
+    assignment.add_argument('--fixed-assignment', dest='free_assignment', action='store_false', default=None,
+                            help='固定输入分仓（默认）')
     work_window = parser.add_mutually_exclusive_group()
     work_window.add_argument('--no-work-window', dest='no_work_window', action='store_true', default=None,
                              help='次日首单释放前恢复初始状态')
@@ -177,6 +186,8 @@ def main(argv=None):
                     ('time','alns_time'),('iterations','alns_iter'),('seed','seed'),('economic_config','economic_config')):
         if getattr(args,arg) is not None:config[key]=getattr(args,arg)
     options=dict(config.get('no_batch_options',{}))
+    if args.free_assignment is not None:
+        options['free_assignment'] = args.free_assignment
     for arg,key in (('pool_max','pool_max'),('objective_mode','objective'),('transport_budget','transport_budget'),('e1_max_trips','e1_max_trips_per_vehicle')):
         if getattr(args,arg) is not None:options[key]=getattr(args,arg)
     if args.frontier or args.pool_caps:

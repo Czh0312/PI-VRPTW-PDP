@@ -66,3 +66,59 @@ def test_bundle_rejects_corruption_without_publishing_restore(tmp_path):
     with pytest.raises(ValueError, match='SHA256 mismatch'):
         restore_bundle(bundle, destination)
     assert not destination.exists()
+
+
+def test_m6_free_assignment_round_trips_through_replay_arguments(tmp_path):
+    output = tmp_path / 'batch'
+    result, = run_benchmark([
+        '--models', '6', '--cases', 'S03', '--solver', 'alns', '--seconds', '1',
+        '--output', str(output), '--replay-bundle', '--m6-free-assignment',
+    ])
+    assert result['free_assignment'] and result['periodic_replay']
+    assert read(output / 'plan.json')['m6_free_assignment']
+    assert read(output / 'M6_S03/result.json')['assignment']
+    with ZipFile(output / 'replay.zip') as archive:
+        assert '--m6-free-assignment' in json.loads(archive.read('replay.json'))['arguments']
+
+
+def test_mixed_packaging_always_uses_one_window_and_stamps_profile(tmp_path, monkeypatch):
+    from experiments.runs import run_current_benchmark as runner
+    from models.common.cycle import load_instance
+    from models.common.no_batch import load_instance as load6
+
+    clocks, profiles = set(), set()
+
+    def record(cfg, fleet, **kwargs):
+        p = (load6 if cfg['model'] == 6 else load_instance)(cfg, fleet)
+        day = p.operating_policy
+        clocks.add((day.minutes(day.cycle_start), day.minutes(day.cycle_end)))
+        profiles.add(p.cost_profile.hash)
+        return {'info': {'status': 'CHECKED'}}
+
+    monkeypatch.setattr(runner, 'run_case', record)
+    monkeypatch.setattr(runner, 'run_no_batch', record)
+    monkeypatch.setattr(runner, 'git_provenance', lambda: {})
+    monkeypatch.setattr(runner, 'project_source_files', lambda: [])
+    result = run_benchmark(['--models', '1', '2', '3', '4', '5', '6', '--cases', 'S01',
+                            '--solver', 'alns', '--seconds', '1', '--output', str(tmp_path)])
+    assert [r['status'] for r in result] == ['CHECKED'] * 6
+    plan = read(tmp_path / 'plan.json')
+    assert clocks == {(480, 1260)} and plan['fixed_work_window']
+    assert profiles == {plan['economic_profile_hash']}
+
+
+def test_mixed_prices_fail_before_first_solve(tmp_path, monkeypatch):
+    from experiments.runs import run_current_benchmark as runner
+    load = runner.load_routing_case
+
+    def different_profiles(path, **kwargs):
+        cfg, fleet = load(path, **kwargs)
+        if cfg['model'] == 4:
+            cfg['economic_config'] = 'data/jakarta/economic.json'
+        return cfg, fleet
+
+    monkeypatch.setattr(runner, 'load_routing_case', different_profiles)
+    monkeypatch.setattr(runner, 'run_case', lambda *a, **k: pytest.fail('started solver'))
+    with pytest.raises(ValueError, match='different economic profiles'):
+        run_benchmark(['--dataset', 'data/jakarta', '--models', '3', '4', '--cases', 'CS1_007',
+                       '--solver', 'alns', '--seconds', '1', '--output', str(tmp_path)])

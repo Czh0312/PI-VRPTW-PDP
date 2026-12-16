@@ -17,7 +17,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 from tools.configuration.benchmark import load_case
 from tools.configuration.loader import (
-    BENCHMARK_ROOT, DATASET_ECONOMIC_FILENAME, PROJECT_ROOT, config_sources, load_json, resolve_project_path,
+    BENCHMARK_ROOT, PROJECT_ROOT, config_sources, load_json, resolve_project_path,
 )
 from tools.configuration.snapshots import collect_source_hashes, git_provenance, project_source_files
 from tools.data.build_current_benchmark import read, write
@@ -64,9 +64,9 @@ def freeze_dataset(workspace, dataset, cases):
         copy_config(scale / 'config.json', dataset_path / scale.name / 'config.json')
 
     economic = Path(load_case(cases[0])['economic_config'])
-    economic_dir = (dataset_path if (dataset / DATASET_ECONOMIC_FILENAME).is_file()
+    economic_dir = (dataset_path if economic.parent == dataset.resolve()
                     else BENCHMARK_ROOT.relative_to(PROJECT_ROOT))
-    copy_config(economic, economic_dir / DATASET_ECONOMIC_FILENAME)
+    copy_config(economic, economic_dir / economic.name)
     evidence = load_json(economic).get('evidence_file')
     if evidence:
         copy_config(evidence)
@@ -128,6 +128,8 @@ def create_bundle(dataset, plan, output, *, per_run_snapshot=False):
             arguments.append('--per-run-snapshot')
         if plan.get('fixed_work_window'):
             arguments.append('--fixed-work-window')
+        if plan.get('m6_free_assignment'):
+            arguments.append('--m6-free-assignment')
         metadata = dict(
             format=BUNDLE_FORMAT, arguments=arguments, **git_provenance(),
             environment=dict(python=sys.version, system=platform.system(), machine=platform.machine(),

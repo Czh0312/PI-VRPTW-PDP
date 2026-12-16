@@ -12,6 +12,9 @@ def extract_solution(context, x):
         return int(round(value))+offset
     result = dict(schema_version=3, model=6, policy_version=VERSION, batch_mode='no_batch',
                   time_unit='ticks', e1_trips=[], e2_trips=[])
+    if problem.free_assignment:
+        result['assignment'] = {customer: s for (customer, s), y in context['assignment'].items()
+                                if y.value(x) > .5}
     if 'segment_network' in context:
         free, chosen = context['segment_network']
         if free.value(x) < .5:
@@ -40,10 +43,10 @@ def extract_solution(context, x):
                 assigned = [a for a in r['visit_actions'][operation] if r['assignments'][a].value(x) > .5]
                 if not assigned:
                     raise ValueError('MILP visit without any assigned order')
-                oid, kind = assigned[0]
+                oid, kind = assigned[0][:2]
                 start = time(context['times'][layer][oid, kind])
                 if layer == 'e1':
-                    if any(time(context['times'][layer][a]) != start for a in assigned[1:]):
+                    if any(time(context['times'][layer][a[:2]]) != start for a in assigned[1:]):
                         raise ValueError('MILP handling operation contains different service times')
                     site = r['visit_sites'][operation]
                     orders = [a[0] for a in assigned]

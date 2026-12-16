@@ -10,6 +10,7 @@ from experiments.analysis.jakarta_pool import (
     comparisons, fixed_panel, instance, inventory_peak, main as analyze, replay, summarize, time_effects,
 )
 from experiments.runs.run_jakarta_pool import design, main
+from tools.configuration.loader import PROJECT_ROOT
 from tools.data.build_jakarta import ROOT
 
 
@@ -67,9 +68,14 @@ def test_small_cold_start_can_be_replayed_and_paired(tmp_path):
 
 @pytest.mark.parametrize('model', [5, 6])
 def test_replay_verifies_actual_peak_and_rejects_a_forged_total(model):
-    with ZipFile(ROOT / 'validation/schedules.zip') as archive:
-        result = json.loads(archive.read(f'CS1_007/M{model}.json'))['solution']
     p = instance('small/CS1_007.csv', model, 7)
+    # The old schedules use paid working time and M6 also interleaves E1 stops.
+    with ZipFile(ROOT / 'validation/schedules.zip') as archive:
+        old = json.loads(archive.read(f'CS1_007/M{model}.json'))['solution']
+    with pytest.raises(ValueError):
+        replay(p, old)
+    selected = PROJECT_ROOT / 'output/experiments/jakarta_single_period_20261215/selected/CS1_007'
+    result = json.loads((selected / f'M{model}.json').read_bytes())['result']
     assert replay(p, result)['minimum_pool_for_schedule'] == result['container_pool_size']
     forged = deepcopy(result)
     forged['cost']['total'] += 0.01

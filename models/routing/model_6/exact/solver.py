@@ -14,12 +14,13 @@ def solve_exact(problem, time_limit=60, seed=42, verbose=False, *, backend='guro
         raise ValueError('time_limit must be positive and finite')
     options = dict(milp_options or {})
     allowed = {'threads', 'compact_e2', 'reuse_prefix', 'mileage_bounds', 'segment_network',
-               'paid_routes', 'work_bounds'}
+               'paid_routes', 'work_bounds', 'free_bounds'}
     if set(options) - allowed:
         raise ValueError(f'M6 milp_options supports {sorted(allowed)}')
     network = options.get('segment_network')
     if network is None:
-        network = backend == 'gurobi' and problem.total >= 50 and problem.objective_mode == 'total_cost'
+        network = (not problem.free_assignment and backend == 'gurobi'
+                   and problem.total >= 50 and problem.objective_mode == 'total_cost')
     begun = time.perf_counter()
     from .formulation import build_model
     from .solution import extract_solution
@@ -27,12 +28,13 @@ def solve_exact(problem, time_limit=60, seed=42, verbose=False, *, backend='guro
                   solver='exact', model_module='models.routing.model_6.exact', solver_module=__name__,
                   e1_trips=[], e2_trips=[], feasible=False)
     info = dict(method='exact', backend=backend, seed=seed, time_limit=time_limit,
-                objective_mode=problem.objective_mode, pool_max=problem.pool_max,
+                objective_mode=problem.objective_mode, pool_max=problem.pool_max, free_assignment=problem.free_assignment,
                 restricted_trip_domain=problem.restricted_trip_domain, proven_optimal=False,
                 proven_infeasible=False)
     result['info'] = info
     try:
         m, ctx = build_model(problem, deadline=begun+time_limit, compact_e2=options.get('compact_e2'),
+                             free_bounds=options.get('free_bounds'), build_info=info,
                              reuse_prefix=options.get('reuse_prefix'), mileage_bounds=options.get('mileage_bounds'),
                              segment_network=network, paid_routes=options.get('paid_routes', True),
                              work_bounds=options.get('work_bounds', True))
@@ -47,7 +49,7 @@ def solve_exact(problem, time_limit=60, seed=42, verbose=False, *, backend='guro
         info.update(variables=len(m.variables), constraints=len(m.rows),
                     nonzeros=sum(len(row[0]) for row in m.rows),
                     compact_e2=ctx['compact_e2'], reuse_prefix=ctx['reuse_prefix'],
-                    mileage_bounds=ctx['mileage_bounds'],
+                    mileage_bounds=ctx['mileage_bounds'], free_bounds=ctx['free_bounds'],
                     grouped_e1_visits=ctx['grouped_e1_visits'])
         info['build_seconds'] = time.perf_counter()-begun
         remaining = time_limit-(time.perf_counter()-begun)
@@ -103,5 +105,12 @@ def solve_exact(problem, time_limit=60, seed=42, verbose=False, *, backend='guro
             info['status'] = 'NO_SOLUTION_FOUND'
     except TimeoutError as exc:
         info.update(status='NO_SOLUTION_FOUND', message=str(exc))
+    if info.get('free_bounds'):
+        floor = info['free_bounds'][problem.objective_mode]
+        native = info.get('bound')
+        info['best_bound'] = max(floor, native) if native is not None else floor
+        if result['feasible']:
+            objective = info['objective']
+            info['best_gap'] = max(0., (objective-info['best_bound']) / max(1e-10, abs(objective)))
     info['runtime'] = time.perf_counter()-begun
     return result

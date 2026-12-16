@@ -14,7 +14,7 @@ from tools.configuration.loader import load_routing_case
 from tools.data.build_jakarta import ROOT, csv_bytes
 
 
-def replay():
+def replay(*, failures=None):
     with (ROOT / 'case_index.csv').open(encoding='utf-8', newline='') as handle:
         cases = list(csv.DictReader(handle))
     rows = []
@@ -33,10 +33,14 @@ def replay():
                     raise ValueError(f'Archived run and current input differ: {name}')
                 config, fleet = load_routing_case(table, model=model, use_pool_config=False)
                 load, audit = (load_no_batch, audit_no_batch) if model == 6 else (load_instance, audit_solution)
-                problem = load(config, fleet)
+                # These released schedules predate the single-period experiment.
+                problem = load({**config, 'economic_config': str(ROOT / 'economic.json')}, fleet)
                 checked = audit(problem, result)
                 if not checked['valid'] or not checked['periodic_replay']['valid']:
-                    raise ValueError(f"Failed replay of {name}: {checked['errors']}")
+                    if failures is None:
+                        raise ValueError(f"Failed replay of {name}: {checked['errors']}")
+                    failures[name] = sorted({e['code'] for e in checked['errors']})
+                    continue
                 cost, boxes = checked['cost'], checked['container_balance']
                 returned = int(case['customer_count']) if problem.reusable else 0
                 if (boxes['issued'] != int(case['customer_count']) or boxes['returned_to_depot'] != returned
@@ -55,8 +59,15 @@ def replay():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--write-summary', action='store_true', help='Refresh the CSV only after all replays pass')
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument('--write-summary', action='store_true', help='Refresh the CSV only after all replays pass')
+    options.add_argument('--diagnose', action='store_true', help='List incompatibilities with current routing rules')
     args = parser.parse_args()
+    if args.diagnose:
+        failures = {}
+        rows = replay(failures=failures)
+        print(json.dumps(dict(verified=len(rows), incompatible=failures), indent=2))
+        return
     rows = replay()
     data = csv_bytes(rows)
     path = ROOT / 'validation/feasibility.csv'

@@ -175,6 +175,10 @@ class LinearModel:
             m.Params.Seed = seed
             m.Params.MIPGap = 0
             m.Params.MIPGapAbs = 0
+            # Zero MIP gaps do not tighten LP reduced-cost tests. With
+            # second-scale timing rows even the root bound could otherwise
+            # exceed a feasible M6 schedule (CS3, S01-S05-S02).
+            m.Params.OptimalityTol = 1e-9
             if self.direct_root:
                 m.Params.Presolve = 0
             variables = []
@@ -213,6 +217,7 @@ class LinearModel:
                            gurobi_version='.'.join(map(str, gp.gurobi.version())),
                            nodes=m.NodeCount, solution_count=m.SolCount, threads=threads,
                            mip_start_supplied=m.NumStart > 0, gurobi_status=m.Status,
+                           gurobi_optimality_tol=m.Params.OptimalityTol,
                            gurobi_presolve=m.Params.Presolve, sparse_assembly=sparse,
                            gurobi_variables=m.NumVars, gurobi_constraints=m.NumConstrs)
             return dict(x=[v.X for v in variables] if m.SolCount else None,

@@ -11,7 +11,7 @@ from models.common.no_batch.bounds import physical_bounds
 
 def _can_group_e1_visits(problem, model):
     """Check whether consolidation can shortcut removed visits at no extra cost or time."""
-    satellites = dict.fromkeys(o.satellite for o in problem.orders)
+    satellites = problem.satellites if problem.free_assignment else dict.fromkeys(o.satellite for o in problem.orders)
     if len(satellites) == 1:
         return True
     sites = (problem.depot, *satellites)
@@ -24,7 +24,7 @@ def _can_group_e1_visits(problem, model):
     return True
 
 
-def _collect_all_ready(model, problem, routes, pickup_times, ready, horizon):
+def _collect_all_ready(model, problem, routes, pickup_times, ready, horizon, assignment):
     """Every satellite visit takes all empties unloaded at or before its start.
 
     For each local pair a,b, either a is collected before b is available,
@@ -33,7 +33,7 @@ def _collect_all_ready(model, problem, routes, pickup_times, ready, horizon):
     """
     sites = defaultdict(list)
     for order in problem.orders:
-        sites[order.satellite].append(order.id)
+        sites[None if assignment else order.satellite].append(order.id)
     for ids in sites.values():
         if len(ids) < 2:
             continue
@@ -41,43 +41,82 @@ def _collect_all_ready(model, problem, routes, pickup_times, ready, horizon):
         for oid in ids:
             model.budget()
             slot[oid] = model.var(f'pickup_trip_{oid}', 0, len(routes)-1, False)
-            model.eq(slot[oid], sum(r*row['assignments'][oid, 'p']
+            model.eq(slot[oid], sum(r*row['order_assignments'][oid, 'p']
                                     for r, row in enumerate(routes) if r))
         for i, a in enumerate(ids):
             for b in ids[i+1:]:
                 ab = model.var(f'collect_before_{a}_{b}')
                 ba = model.var(f'collect_before_{b}_{a}')
                 ta, tb = pickup_times[a, 'p'], pickup_times[b, 'p']
-                model.le(ab + ba, 1)
+                apart = 0
+                ca, cb = problem.order_map[a].customer, problem.order_map[b].customer
+                if assignment and ca != cb:
+                    # A shared warehouse forces apart=0. Distinct warehouses
+                    # can set it to 1 and have independent collection events.
+                    apart = model.var(f'apart_{a}_{b}', integer=False)
+                    for s in problem.satellites:
+                        model.le(apart, 2 - assignment[ca, s] - assignment[cb, s])
+                model.le(ab + ba + apart, 1)
                 model.conditional_ge(ab, ready[b], ta + 1, horizon + 1)
                 model.conditional_ge(ba, ready[a], tb + 1, horizon + 1)
-                model.le(tb-ta, horizon * ab)
-                model.le(ta-tb, horizon * ba)
-                separate = (len(routes)-1) * (ab + ba)
+                model.le(tb-ta, horizon * (ab + apart))
+                model.le(ta-tb, horizon * (ba + apart))
+                separate = (len(routes)-1) * (ab + ba + apart)
                 model.le(slot[a]-slot[b], separate)
                 model.le(slot[b]-slot[a], separate)
 
 
 def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse_prefix=None,
-                mileage_bounds=None, segment_network=False, paid_routes=True, work_bounds=True):
+                mileage_bounds=None, segment_network=False, paid_routes=True, work_bounds=True,
+                free_bounds=None, build_info=None):
     if problem.model_number != 6:
         raise ValueError('M6 entry requires a no-batch instance')
     p, f = problem.operating_policy, problem.fleet
     H, Q = p.cycle_end-p.cycle_start, problem.total
-    if any(x is not None and type(x) is not bool for x in (compact_e2, reuse_prefix, mileage_bounds)):
+    if any(x is not None and type(x) is not bool for x in (compact_e2, reuse_prefix, mileage_bounds, free_bounds)):
         raise ValueError('M6 formulation switches must be booleans or None')
     if any(type(flag) is not bool for flag in (segment_network, paid_routes, work_bounds)):
         raise ValueError('segment_network, paid_routes and work_bounds must be boolean')
     compact_e2 = Q >= 10 if compact_e2 is None else compact_e2
     reuse_prefix = Q >= 10 if reuse_prefix is None else reuse_prefix
-    mileage_bounds = Q >= 50 if mileage_bounds is None else mileage_bounds
+    free = problem.free_assignment
+    free_bounds = free if free_bounds is None else free_bounds
+    if free_bounds and not free:
+        raise ValueError('free_bounds requires free assignment')
+    mileage_bounds = (Q >= 50 and not free) if mileage_bounds is None else mileage_bounds
+    if free and (mileage_bounds or segment_network):
+        raise ValueError('M6 mileage_bounds and segment_network require fixed assignment')
     m = LinearModel(deadline)
     physical = physical_bounds(problem)
+    floors = None
+    if free_bounds:
+        # Finish the inexpensive relaxation before allocating the arc model.
+        # A construction timeout still leaves a reproducible lower bound.
+        from .free_bounds import bound_info, site_floors
+        floors = site_floors(problem, physical, m.budget)
+        if floors and build_info is not None:
+            build_info['free_bounds'] = bound_info(problem, floors)
+    assignment = {}
+    if free:
+        for customer in dict.fromkeys(o.customer for o in problem.orders):
+            for s in problem.satellites:
+                assignment[customer, s] = m.var(f'y_{customer}_{s}')
+            m.eq(sum(assignment[customer, s] for s in problem.satellites), 1)
+
+    def selected(oid, site):
+        return assignment[problem.order_map[oid].customer, site] if free else 1
+
+    def warehouse(action):
+        return action[2] if free else problem.order_map[action[0]].satellite
+
     max_duration = max([p.e1_load_time, p.e2_dispatch_prep_time, p.cleaning_duration,
                         p.e1_turnaround_time, p.e2_turnaround_time, p.depot_return_unload_time,
                         p.e2_return_unload_time]+list(problem._service.values())+[o.service_time for o in problem.orders])
     M = H+max(problem._travel.values())+4*max_duration+1
     nodes = tuple((o.id, k) for o in problem.orders for k in ('d','p'))
+    # E1 trucks can visit several warehouses. A van's base already
+    # identifies its warehouse. Both layers share one clock per action.
+    e1_actions = tuple((i, k, s) for i, k in nodes for s in problem.satellites) if free else nodes
     order_bounds = physical['orders']
     windows = {'e1': {}, 'e2': {}}
     for o in problem.orders:
@@ -91,7 +130,7 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
     ready = {o.id:m.var('empty_ready_'+o.id, 0, H) for o in problem.orders}
     clean = {o.id:m.var('clean_'+o.id, 0, H) for o in problem.orders}
     routes = dict(e1=[], e2=[])
-    coverage = {layer:{a:[] for a in nodes} for layer in routes}
+    coverage = {layer:{a:[] for a in e1_actions} for layer in routes}
     # Each route arc owns a distinct variable. Assemble each sparse vector once.
     distance_terms = {layer: {} for layer in routes}
 
@@ -115,10 +154,10 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
                        and Q * f.container_volume <= f.e1_volume_cap)
 
     def route_group(layer, actions, base, vehicles, trip_cap):
-        count = min(len(actions), vehicles*trip_cap)
+        count = min(2*Q, len(actions), vehicles*trip_cap)
         cap_w = f.e1_weight_cap if layer == 'e1' else f.e2_weight_cap
         cap_v = f.e1_volume_cap if layer == 'e1' else f.e2_volume_cap
-        action_weights = {a: problem.task(*a)[1] for a in actions}
+        action_weights = {a: problem.task(*a[:2])[1] for a in actions}
         big_w = 2*cap_w+sum(action_weights.values())+1
         big_v = 2*cap_v+len(actions)*f.container_volume+1
         turn = p.e1_turnaround_time if layer == 'e1' else p.e2_turnaround_time
@@ -127,16 +166,16 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
         grouped = layer == 'e1' and grouped_e1_visits
         visit_actions = defaultdict(list)
         for a in actions:
-            visit = (problem.order_map[a[0]].satellite, a[1]) if grouped else a
+            visit = (warehouse(a), a[1]) if grouped else a
             visit_actions[visit].append(a)
         visit_sites, visit_durations, visit_windows = {}, {}, {}
         for visit, covered in visit_actions.items():
             order = problem.order_map[covered[0][0]]
-            site = order.satellite if layer == 'e1' else order.customer
+            site = warehouse(covered[0]) if layer == 'e1' else order.customer
             visit_sites[visit] = site
             visit_durations[visit] = problem.service(site) if layer == 'e1' else order.service_time
-            visit_windows[visit] = (min(windows[layer][a][0] for a in covered),
-                                    max(windows[layer][a][1] for a in covered))
+            visit_windows[visit] = (min(windows[layer][a[:2]][0] for a in covered),
+                                    max(windows[layer][a[:2]][1] for a in covered))
         visits = tuple(visit_actions)
 
         # A strictly positive visit time rules out directed cycles. Each
@@ -214,14 +253,15 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
                     m.le(active, sum(assigned[a] for a in covered))
                     for a in covered:
                         m.le(assigned[a], active)
-                        m.conditional_eq(assigned[a], times[layer][a], visit_time, M)
+                        m.conditional_eq(assigned[a], times[layer][a[:2]], visit_time, M)
                     served[visit], visit_times[visit] = active, visit_time
                     if not implicit_load:
                         visit_weights[visit] = sum(action_weights[a] * assigned[a] for a in covered)
                         visit_volumes[visit] = f.container_volume * sum(assigned[a] for a in covered)
             else:
                 rank, weight, volume = shared_load
-                served, visit_times, visit_weights = assigned, times[layer], action_weights
+                served, visit_weights = assigned, action_weights
+                visit_times = {a: times[layer][a[:2]] for a in visits}
                 visit_volumes = dict.fromkeys(visits, f.container_volume)
             m.eq(sum(vehicle), used)
             m.eq(sum(first.values()), used); m.eq(sum(last.values()), used)
@@ -242,7 +282,8 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
             m.le(initial_w, cap_w * has_delivery)
             m.le(initial_v, cap_v * has_delivery)
             for a,z in assigned.items():
-                coverage[layer][a].append(z)
+                key = (*a, base) if free and layer == 'e2' else a
+                coverage[layer][key].append(z)
                 m.le(z, used)
                 o = problem.order_map[a[0]]
                 if a[1] == 'd':
@@ -250,7 +291,7 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
                     if layer == 'e1':
                         m.conditional_eq(z, issue[o.id], start, M)
                     else:
-                        m.conditional_ge(z, start, times['e1'][a]+problem.service(o.satellite), M)
+                        m.conditional_ge(z, start, times['e1'][a]+problem.service(base), M)
                 elif layer == 'e1':
                     m.conditional_eq(z, clean[o.id], end+p.cleaning_duration, M)
                 else:
@@ -288,27 +329,34 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
                     m.conditional_eq(x, volume[b], volume[a] + sign * visit_volumes[b], big_v)
                 if not same_operation:
                     add_distance(layer, x, problem.distance(visit_sites[a], visit_sites[b]))
+            order_assignments = assigned
+            if free and layer == 'e1':
+                order_assignments = {(i, k): sum(assigned[i, k, s] for s in problem.satellites)
+                                     for i, k in nodes}
             route = dict(label=label, base=base, used=used, has_delivery=has_delivery,
                          start=start, departure=depart, end=end,
+                         order_assignments=order_assignments,
                          assignments=assigned, first=first, last=last, arcs=arcs, vehicle=vehicle,
                          visit_actions=visit_actions, visit_sites=visit_sites, shared_arcs=shared)
             routes[layer].append(route); group.append(route)
         if shared:
             for a in visits:
+                target = selected(a[0], base)
                 m.eq(slot[a], sum(i * row['assignments'][a] for i, row in enumerate(group)))
                 m.eq(sum(row['first'][a] for row in group)
-                     + sum(common_arcs[b,a] for b in predecessors[a]), 1)
+                     + sum(common_arcs[b,a] for b in predecessors[a]), target)
                 m.eq(sum(row['last'][a] for row in group)
-                     + sum(common_arcs[a,b] for b in successors[a]), 1)
+                     + sum(common_arcs[a,b] for b in successors[a]), target)
         # Every outbound item is aboard at departure. Round the two aggregate
         # capacity inequalities on integer trips, independently for each base.
-        deliveries = [a for a in actions if a[1] == 'd']
+        # The E1 fleet always serves Q orders. A free E2 base can be idle.
+        deliveries = [a for a in (nodes if layer == 'e1' else actions) if a[1] == 'd']
         need = 0
-        for load, capacity in ((fsum(action_weights[a] for a in deliveries), cap_w),
+        for load, capacity in ((fsum(problem.task(*a)[1] for a in deliveries), cap_w),
                                (len(deliveries) * f.container_volume, cap_v)):
             if capacity > 0:
                 need = max(need, ceil((load - 1e-7 * len(deliveries)) / capacity))
-        if need > 1:
+        if need > 1 and not (free and layer == 'e2'):
             m.ge(sum(r['has_delivery'] for r in group), need)
         for before, after in zip(group, group[1:]):
             m.ge(before['used'], after['used'])
@@ -327,14 +375,14 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
         if group:
             m.eq(group[0]['vehicle'][0],group[0]['used'])
 
-    route_group('e1', nodes, problem.depot, f.e1_count, problem.e1_max_trips)
+    route_group('e1', e1_actions, problem.depot, f.e1_count, problem.e1_max_trips)
     for s in problem.satellites:
-        actions = tuple(a for a in nodes if problem.order_map[a[0]].satellite == s)
+        actions = nodes if free else tuple(a for a in nodes if problem.order_map[a[0]].satellite == s)
         if actions:
             route_group('e2', actions, s, f.e2_per_sat_count, p.e2_max_trips_per_vehicle)
     for layer in routes:
         for a, zs in coverage[layer].items():
-            m.eq(sum(zs), 1)
+            m.eq(sum(zs), selected(a[0], warehouse(a)))
     for o in problem.orders:
         bounds = order_bounds[o.id]
         # Separate inequalities preserve an infeasibility certificate for an empty window.
@@ -348,13 +396,18 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
         m.le(issue[o.id], bounds['issue_ub'] - p.cycle_start)
         m.ge(clean[o.id],bounds['clean_lb']-p.cycle_start)
         m.ge(ready[o.id],bounds['ready_lb']-p.cycle_start)
-        m.ge(times['e1'][o.id, 'd'], issue[o.id] + bounds['issue_to_delivery'])
-        m.ge(times['e2'][o.id, 'd'], times['e1'][o.id, 'd'] + bounds['transfer_to_customer'])
+        def offset(name):
+            if not free:
+                return bounds[name]
+            return sum(selected(o.id, s) * b[name] for s, b in physical['by_site'][o.id].items())
+
+        m.ge(times['e1'][o.id, 'd'], issue[o.id] + offset('issue_to_delivery'))
+        m.ge(times['e2'][o.id, 'd'], times['e1'][o.id, 'd'] + offset('transfer_to_customer'))
         m.ge(times['e2'][o.id,'p'], times['e2'][o.id,'d']+o.service_time+o.min_use_time)
-        m.ge(ready[o.id], times['e2'][o.id, 'p'] + bounds['pickup_to_ready'])
+        m.ge(ready[o.id], times['e2'][o.id, 'p'] + offset('pickup_to_ready'))
         m.ge(times['e1'][o.id,'p'], ready[o.id])
-        m.ge(clean[o.id], times['e1'][o.id, 'p'] + bounds['ready_to_clean'])
-    _collect_all_ready(m, problem, routes['e1'], times['e1'], ready, H)
+        m.ge(clean[o.id], times['e1'][o.id, 'p'] + offset('ready_to_clean'))
+    _collect_all_ready(m, problem, routes['e1'], times['e1'], ready, H, assignment)
     links = {(a.id,b.id):m.var(f'reuse_{a.id}_{b.id}') for a in problem.orders for b in problem.orders
              if a.id != b.id and physical['orders'][a.id]['clean_lb']<=physical['orders'][b.id]['issue_ub']}
     chain_rank = {o.id:m.var('chain_rank_'+o.id, 1, Q) for o in problem.orders}
@@ -368,9 +421,13 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
     m.eq(pool, Q-sum(links.values()))
     m.ge(pool,physical['pool_lower_bound'])
     add_route_cuts(m, problem, routes, pool, physical, links, issue=issue, clean=clean,
-                   reuse_prefix=reuse_prefix)
+                   reuse_prefix=reuse_prefix, assignment=assignment)
     distances = {layer: Expr(terms) for layer, terms in distance_terms.items()}
     limits = None
+    joint_limits = None
+    if floors:
+        from .free_bounds import add_free_bounds
+        joint_limits = add_free_bounds(m, problem, assignment, distances, pool, floors)
     if mileage_bounds:
         limits = add_mileage_bounds(m, problem, pool, distances, physical['pool_lower_bound'])
     profile = problem.cost_profile
@@ -390,10 +447,15 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
         m.eq(bill, parts.pop('container_pool') + parts.pop('e1_distance'))
         parts['truck_and_pool'] = bill
     m.objective = problem.objective(transport_cost, pool, sum(parts.values()))
-    ctx = dict(routes=routes, times=times, issue=issue, clean=clean, pool=pool,
+    if joint_limits and problem.objective_mode != 'min_pool':
+        # Expose the global floor even before the root relaxation finishes.
+        bill = m.var('free_objective', joint_limits[problem.objective_mode], inf, False)
+        m.eq(bill, m.objective)
+        m.objective = bill
+    ctx = dict(routes=routes, assignment=assignment, times=times, issue=issue, clean=clean, pool=pool,
                links=links, transport_cost=transport_cost, problem=problem, physical_bounds=physical,
                grouped_e1_visits=grouped_e1_visits, compact_e2=compact_e2, reuse_prefix=reuse_prefix,
-               mileage_bounds=limits, implicit_e1_load=full_truck_fits)
+               mileage_bounds=limits, free_bounds=joint_limits, implicit_e1_load=full_truck_fits)
     if segment_network:
         from .segments import add_segments
         start = perf_counter()

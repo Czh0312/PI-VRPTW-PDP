@@ -28,7 +28,7 @@ MODEL_SPECS = {
     3: ModelSpec(3, "fixed_container_cycle", "单批次、固定分仓、容器循环", True),
     4: ModelSpec(4, "free_container_cycle", "自由分仓、容器循环；支持 B=1", True),
     5: ModelSpec(5, "flexible_batch_cost", "不等长批次、逐批独立分界与容器路径成本优化", True, True),
-    6: ModelSpec(6, "no_batch_container_cycle", "固定分仓、无批次、多趟车辆与循环箱池权衡"),
+    6: ModelSpec(6, "no_batch_container_cycle", "无批次、多趟车辆与循环箱池优化，支持顾客级自由分仓"),
 }
 
 def require_model_number(number):

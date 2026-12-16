@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import fields
 
+from models.common.cycle.assignment import input_assignment
 from models.common.cycle.audit import audit_solution as audit_cycle
 from .instance import NoBatchInstance, NoBatchPolicy, VERSION
 from .audit import audit_solution
@@ -32,6 +33,8 @@ def migrate_cycle_result(source, result, *, options=None):
     new=dict(schema_version=3,model=6,policy_version=VERSION,batch_mode='no_batch',time_unit='ticks',
              e1_trips=[],e2_trips=[],source_model=source.model_number,
              source_container_pool=p.container_pool_size)
+    if problem.free_assignment:
+        new['assignment'] = input_assignment(problem)
     empty=[]
     for trip in result['e2_trips']:
         t=deepcopy(trip);t.pop('trip_index',None)

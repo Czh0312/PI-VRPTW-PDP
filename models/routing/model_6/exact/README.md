@@ -1,6 +1,10 @@
 # M6 精确求解
 
-正式入口 `solve_exact(problem, time_limit=60, backend='gurobi')` 对整个声明域执行一次 Gurobi 优化，采用原生找解过程，无外部初解或回调。显式的 `highs` 仅供复现历史对照。
+正式入口 `solve_exact(problem, time_limit=60, backend='gurobi')` 对整个声明域执行一次 Gurobi 优化，采用原生找解过程，无外部初解或回调。显式的 `highs` 可供后端交叉验证。
+
+`problem.with_options(free_assignment=True)` 在同一模型中增加顾客级选仓变量。`ctx['assignment'][customer, site]` 可用于检查或锁定指定分仓。一级按订单、动作、仓建覆盖变量，二级按各车队的基地识别仓。两级的送取覆盖均与同一个选仓变量相等。仓间复用只约束共有的一级车趟顺序，各仓二级车的趟序独立。自由模式不自动开启 `mileage_bounds` 与 `segment_network`，显式开启这两项固定仓增强会报错。[自由分仓复验](../../../../output/experiments/m6_free_assignment_20261216/README.md)
+
+Gurobi 的 `MIPGap` 和 `MIPGapAbs` 均设为 0，另将对偶可行性容差 `OptimalityTol` 设为 `1e-9`，实际值保存在 `info.gurobi_optimality_tol`。雅加达三单实验发现默认容差下根节点松弛界可能超过已验证的整数可行成本。见[最优性异常复现与验证](../../../../output/experiments/m6_optimality_20261216/README.md)。
 
 各基地出发时的配送重量与体积分别除以车辆容量后向上取整，得到载货配送趟数下限。里程按弧一次组装。结果中的 `build_seconds`、`gurobi_build_seconds`、`mip_runtime` 分别是稀疏表达构建、原生模型装载、优化时间。`runtime` 包括解提取和审计。
 
@@ -10,19 +14,26 @@
 
 ## 规模选项
 
-在 `solve_exact` 中通过 `milp_options` 传入下表的布尔选项。直接调用 `build_model` 时用同名关键字参数。省略或传 `None` 时自动选择。同时关闭下文的可选路线网络，并将下表三项都设为 `False` 可对照原按趟展开的数学表达。关闭选项不会恢复旧版本的 Python 装配耗时。
+在 `solve_exact` 中通过 `milp_options` 传入下表的布尔选项。直接调用 `build_model` 时用同名关键字参数。省略或传 `None` 时自动选择。同时关闭下文的可选路线网络，并将下表各项都设为 `False` 可对照原按趟展开的数学表达。关闭选项不会恢复旧版本的 Python 装配耗时。
 
 | 选项 | 默认开启条件 | 用途 |
 |---|---|---|
 | `compact_e2` | 至少 10 单 | 每个前置仓共用二级内部弧，保留每趟归车、动作分配、首末点和各趟时刻 |
 | `reuse_prefix` | 至少 10 单 | 对逐趟复用顺序约束共享累计送取量 |
-| `mileage_bounds` | 至少 50 单 | 汇总两级里程并加入容量、距离与箱量的联合下界 |
+| `mileage_bounds` | 固定仓且至少 50 单 | 汇总两级里程并加入容量、距离与箱量的联合下界 |
+| `free_bounds` | 自由分仓，最多 10 个候选仓、100 单 | 按启用仓集合计算两级里程、箱量和总费用的下界 |
 
 阈值用于选择表达，所有选项均保留原趟数域和目标。输出 `info.compact_e2` 和 `info.reuse_prefix` 记录实际选择，`info.mileage_bounds` 保存生效时的里程界、一级里程与箱费的联合下界和下凸包折点，未添加时为空。`nonzeros` 统计提交前线性约束的非零系数。原生求解器的下界、间隙与证明状态单独报告。Gurobi 装载期间也检查剩余预算，检查间隔、原生退出和解审计可能导致少量超时。
 
+### 自由分仓下界
+
+[free_bounds.py](free_bounds.py) 在构造弧变量前计算各启用仓集合的下界，按选仓变量连接到 MILP。二级车最多各送取两箱且订单数至多为七时，[van_cover.py](van_cover.py) 还会尝试强化费用下界最低的单仓情形。适用条件与放松方向见[第四阶段实验](../../../../output/experiments/m6_phase4_20261216/README.md)。
+
+`info.free_bounds` 保存参与比较的仓集合数、最低箱量、运输费和总费用下界。完成下界计算后即使建模超时，仍可返回该值。`info.bound` 记录后端原生界，`info.best_bound` 取本次目标对应的独立下界与可用原生界中较高者。有可行解时 `info.best_gap` 按审计目标计算。证明状态只由原生求解与审计结果决定。
+
 ## 大规模首个可行解
 
-`solve_exact` 的 `milp_options['segment_network']` 可取布尔值。省略或设为 `None` 时，Gurobi、每期总成本、至少 50 单三个条件同时满足才尝试开启。直接调用 `build_model` 默认只构造原弧式表达，可显式传入 `segment_network=True`。关闭网络即可用原始变量做固定路线检查。
+`solve_exact` 的 `milp_options['segment_network']` 可取布尔值。省略或设为 `None` 时，固定仓、Gurobi、每期总成本、至少 50 单四个条件同时满足才尝试开启。直接调用 `build_model` 默认只构造原弧式表达，可显式传入 `segment_network=True`。关闭网络即可用原始变量做固定路线检查。
 
 [segments.py](segments.py) 仅依赖当前输入。它以送达时段划分订单，试验一段或相邻两段的闭合行程。每列只服务部分订单。程序枚举或按邻近次序排列一级交接，计算二级送取的回仓时刻，保留若干费用和完成时刻有优势的选择。每列结束前完成清洗和车辆周转。每站每车在一列中最多使用一次，因此只在时段数不超过两级每车趟数上限时使用这套额外表达。目前尝试 2 至 10 个时段、至多 10 个有订单的前置仓。常规分支生成最多分配剩余预算的 12%，上限 2 秒。二级工时计费且尝试下文的增强时，两类列和费用界合计最多分配剩余预算的 18%，上限 3.5 秒。完整弧模型的缩放与原生装载另计入总时限。
 

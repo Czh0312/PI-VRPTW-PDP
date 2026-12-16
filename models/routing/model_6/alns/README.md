@@ -1,8 +1,12 @@
 # M6 ALNS
 
-公开入口 `solve_alns(problem,max_time=120,max_iterations=5000,seed=42,initial_result=None)`。
+公开入口 `solve_alns(problem, max_time=120, max_iterations=5000, seed=42, *, initial_result=None, pool_search=True)`。
 
 `solver.py` 将初解、候选评价和无批次接受策略接入[共用 ALNS 主循环](../../alns/engine.py)。
+
+`problem.with_options(free_assignment=True)` 启用[顾客级分仓搜索](assignment.py)。输入分仓、最近仓和各单仓方案提供起点，随后尝试合并、移动和交换。每个候选调用固定仓 ALNS 重建两级路线。探索多种分仓时预留一半预算用于继续改善最好方案，全部尝试共用一个总时限和迭代上限。`assignment_candidates` 统计不同分仓数，`searches` 包含后续精修，`feasible_searches` 只计找到可行解的搜索。`incumbent_history` 记录各次搜索结束时对全局最好解的改善。下文构造器和算子统计针对固定仓求解。
+
+自由分仓且预算允许多次试探时，默认先用至多 22% 的时间、上限 2 秒尝试[分次供货与提前回收](supply.py)。构造时同时考虑仓、二级配单、清洗和再次领用，最终以完整排程及独立审计筛选。该步骤只向常规 ALNS 提供候选初解。`info.supply_evaluations`、`info.supply_pool`、`info.supply_objective` 记录构造评价次数和入选初解。传 `pool_search=False` 可关闭此步骤，固定分仓流程保持原样。[7、20、50 单对照](../../../../output/experiments/m6_phase4_20261216/README.md)
 
 - [state.py](state.py) 定义路线、车辆和清洗等待。
 - [construction.py](construction.py) 按一级实际供货时刻构造二级送取路线，尝试分时供货和提前收回空箱。初解还包括[跨仓整趟和单次补货](consolidation.py)、[分次回收与清洗后补箱](replenishment.py)及按时间跨度拆趟的方案。[warm_start.py](warm_start.py) 读取已审计的 M6 解。

@@ -9,7 +9,7 @@ from models.common.cycle import load_instance
 from models.common.no_batch import load_instance as load_no_batch
 from tools.configuration.benchmark import case_info, case_paths
 from tools.configuration.loader import (
-    BENCHMARK_ROOT, DATASET_ECONOMIC_FILENAME, FROZEN_BENCHMARK_ECONOMIC_REFERENCE, load_json, load_routing_case,
+    BENCHMARK_ROOT, FROZEN_BENCHMARK_ECONOMIC_REFERENCE, dataset_economic_path, load_json, load_routing_case,
     resolve_dataset_root, resolve_project_path,
 )
 from tools.data.build_current_benchmark import digest, read
@@ -56,7 +56,7 @@ def audit(dataset=BENCHMARK_ROOT):
         shared = True
     else:
         rows, shared, files_verified = _archived_cases(root)
-    expected_rates = (str((root/DATASET_ECONOMIC_FILENAME).resolve())
+    expected_rates = (str(dataset_economic_path(root))
                       if current else FROZEN_BENCHMARK_ECONOMIC_REFERENCE)
     seen = set()
     sizes = Counter()

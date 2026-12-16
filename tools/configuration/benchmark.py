@@ -38,13 +38,13 @@ def case_info(path):
 
 
 def load_case(path):
-    from .loader import BENCHMARK_ROOT, DATASET_ECONOMIC_FILENAME, load_json
+    from .loader import BENCHMARK_ROOT, DATASET_ECONOMIC_FILENAME, dataset_economic_path, load_json
 
     config = load_json(path.with_name('config.json'))
     info = case_info(path)
     fleet = config['fleet']
     dataset = path.parent.parent
-    economic_path = dataset / DATASET_ECONOMIC_FILENAME
+    economic_path = dataset_economic_path(dataset)
     dataset_input = dataset.parent.resolve() == BENCHMARK_ROOT.parent or economic_path.is_file()
     version = dataset.name if dataset_input else 'benchmark27_v5'
     if not dataset_input:

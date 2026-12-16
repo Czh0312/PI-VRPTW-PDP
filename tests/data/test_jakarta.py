@@ -73,19 +73,17 @@ def test_dataset_calendar_and_monetary_rates_through_public_entry(number):
     assert problem.cost_profile.config['currency'] == 'CNY'
     assert problem.cost_profile.rates['single_use_package_price'] == 3.1
     assert problem.cost_profile.rates['container_price'] == 14
-    if number in (1, 3, 5, 6):
-        bill = problem.cost_profile
-        assert not bill.charges_work
-        assert bill.wear_cost_per_use == 0
-        assert bill.rates['container_pool_cost_per_period'] == pytest.approx(.28)
-        assert bill.rates['cleaning_cost_per_return'] == pytest.approx(.10)
-        for level in ('e1', 'e2'):
-            assert bill.rates[level + '_vehicle_cost_per_cycle'] == 0
-            assert bill.rates[level + '_work_cost_per_minute'] == 0
-        legacy = load({**config, 'economic_config': str(ROOT / 'economic.json')}, fleet)
-        assert legacy.cost_profile.charges_work
-    else:
-        legacy = problem
+    assert config['economic_config'] == str(ROOT / 'economic_single_period.json')
+    bill = problem.cost_profile
+    assert not bill.charges_work
+    assert bill.wear_cost_per_use == 0
+    assert bill.rates['container_pool_cost_per_period'] == pytest.approx(.28)
+    assert bill.rates['cleaning_cost_per_return'] == pytest.approx(.10)
+    for level in ('e1', 'e2'):
+        assert bill.rates[level + '_vehicle_cost_per_cycle'] == 0
+        assert bill.rates[level + '_work_cost_per_minute'] == 0
+    legacy = load({**config, 'economic_config': str(ROOT / 'economic.json')}, fleet)
+    assert legacy.cost_profile.charges_work
     assert legacy.cost_profile.wear_cost_per_use == pytest.approx(0.28)
     assert legacy.cost_profile.evidence_hash
     if number == 6:
@@ -94,3 +92,35 @@ def test_dataset_calendar_and_monetary_rates_through_public_entry(number):
     if number == 1:
         base = load(*load_routing_case(BENCHMARK_ROOT / 'small/S01.csv', model=1)).operating_policy
         assert (base.minutes(base.cycle_start), base.minutes(base.cycle_end)) == (480, 1260)
+
+
+def test_explicit_experiment_profile_precedes_jakarta_default(tmp_path):
+    import json
+    settings = tmp_path / 'legacy.json'
+    settings.write_text(json.dumps(dict(benchmark_case='data/jakarta/small/CS1_007.csv',
+                                        economic_config='data/jakarta/economic.json')))
+    for model in range(1, 7):
+        cfg, fleet = load_routing_case(settings, model=model, use_pool_config=False)
+        assert cfg['economic_config'] == 'data/jakarta/economic.json'
+        load = load_no_batch if model == 6 else load_instance
+        assert load(cfg, fleet).cost_profile.charges_work
+
+
+def test_jakarta_benchmark_and_frozen_prices(tmp_path):
+    from tools.audit.audit_current_benchmark import audit
+    from tools.data.benchmark_bundle import freeze_dataset
+    assert audit(ROOT) == dict(base_cases=15, model_cases=90, case_tables=15)
+    dataset = freeze_dataset(tmp_path, ROOT, [ROOT / 'small/CS1_007.csv'])
+    assert (tmp_path / dataset / 'economic_single_period.json').read_bytes() == (
+        ROOT / 'economic_single_period.json').read_bytes()
+
+
+def test_legacy_schedule_diagnostic_preserves_strict_replay():
+    from tools.audit.audit_jakarta_routes import replay
+    errors = {}
+    assert len(replay(failures=errors)) == 77
+    assert len(errors) == 13 and all(key.endswith('/M6.json') for key in errors)
+    assert {code for failed in errors.values() for code in failed} == {
+        'E1_INCOMPLETE_COLLECTION', 'E1_PHASE_VIOLATION'}
+    with pytest.raises(ValueError, match='Failed replay'):
+        replay()

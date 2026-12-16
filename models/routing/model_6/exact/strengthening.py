@@ -22,7 +22,7 @@ def _box_visit_bound(model, quantity, pool, pool_sizes, visits):
         model.ge((b - a) * visits + (k - l) * pool, (b - a) * k + (k - l) * a)
 
 
-def _reuse_orders(model, group, links, prefix):
+def _reuse_orders(model, group, links, prefix, local_coverage=None):
     """Share cumulative action counts without relaxing the per-position order cuts."""
     if not links:
         return
@@ -32,11 +32,10 @@ def _reuse_orders(model, group, links, prefix):
         if action not in cache:
             totals = [Expr()]
             for i, route in enumerate(group):
-                total = totals[-1] + route['assignments'][action]
-                # Every action is covered exactly once. The first prefix is
-                # already one variable, and the final prefix is exactly one.
+                total = totals[-1] + route['order_assignments'][action]
+                # The final prefix equals the action's coverage at this base.
                 if prefix and i == len(group)-1:
-                    total = Expr(constant=1.)
+                    total = Expr(constant=1.) if local_coverage is None else local_coverage[action[0]]
                 elif prefix and i:
                     y = model.var(f'prefix_{route["label"]}_{action}', 0, 1, False)
                     model.eq(y, total)
@@ -48,8 +47,10 @@ def _reuse_orders(model, group, links, prefix):
     for (a, b), link in links.items():
         model.budget()
         collected, issued = cumulative((a, 'p')), cumulative((b, 'd'))
+        # Cross-warehouse reuse orders E1 trips, not unrelated van fleets.
+        limit = 1 if local_coverage is None else 2 - local_coverage[a]
         for i in range(len(group)):
-            model.le(issued[i+1] - collected[i] + link, 1)
+            model.le(issued[i+1] - collected[i] + link, limit)
 
 
 def _add_e2_reuse_conflicts(model, routes, bounds, outgoing, incoming):
@@ -159,7 +160,8 @@ def _add_pool_trip_conflicts(model, problem, routes, bounds, issue_after, clean_
             model.le(sum(arcs), above_minimum)
 
 
-def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue, clean, reuse_prefix=False):
+def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue, clean,
+                   reuse_prefix=False, assignment=None):
     pool_sizes = range(physical['pool_lower_bound'], min(problem.total, problem.pool_max) + 1)
     outgoing, incoming = defaultdict(list), defaultdict(list)
     e2_groups = []
@@ -174,7 +176,7 @@ def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue
         for group in groups.values():
             earlier_vehicle_uses = [Expr() for _ in group[0]['vehicle']]
             entries = defaultdict(dict)
-            order_counts = Counter(sites[oid] for oid, kind in group[0]['assignments'] if kind == 'd')
+            order_counts = Counter(sites[oid] for oid, kind in group[0]['order_assignments'] if kind == 'd')
             for route in group:
                 model.budget()
                 visit_sites = route['visit_sites']
@@ -191,20 +193,28 @@ def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue
                     model.le(selected, earlier_vehicle_uses[v - 1])
                 earlier_vehicle_uses = [old + new for old, new in zip(earlier_vehicle_uses, route['vehicle'])]
             delivery_trips = sum(route['has_delivery'] for route in group)
-            _box_visit_bound(model, sum(order_counts.values()), pool, pool_sizes, delivery_trips)
+            if layer == 'e1' or not assignment:
+                _box_visit_bound(model, sum(order_counts.values()), pool, pool_sizes, delivery_trips)
             if layer == 'e1':
-                for site, quantity in order_counts.items():
-                    _box_visit_bound(model, quantity, pool, pool_sizes, Expr(entries[site]))
+                if assignment:
+                    for (_, site), selected in assignment.items():
+                        model.ge(Expr(entries[site]), selected)
+                else:
+                    for site, quantity in order_counts.items():
+                        _box_visit_bound(model, quantity, pool, pool_sizes, Expr(entries[site]))
             else:
                 e2_groups.append(group)
+                base = group[0]['base']
                 for site in order_counts:
-                    model.ge(Expr(entries[site]), 1)
+                    model.ge(Expr(entries[site]), assignment[site, base] if assignment else 1)
                 _add_e2_reuse_conflicts(model, group, physical['orders'], outgoing, incoming)
                 if problem.operating_policy.cleaning_duration > 0:
                     actions = group[0]['assignments']
                     local = {(a,b): link for (a,b), link in reuse_links.items()
                              if (a,'p') in actions and (b,'d') in actions}
-                    _reuse_orders(model, group, local, reuse_prefix)
+                    coverage = ({o.id: assignment[o.customer, base] for o in problem.orders}
+                                if assignment else None)
+                    _reuse_orders(model, group, local, reuse_prefix, coverage)
 
     if problem.operating_policy.cleaning_duration > 0:
         _reuse_orders(model, routes['e1'], reuse_links, reuse_prefix)

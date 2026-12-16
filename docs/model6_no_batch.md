@@ -1,10 +1,18 @@
 # 模型 6 无批次可循环容器调度
 
-M6在固定分仓、静态全信息、两级有限车队下，联合安排车辆多趟路线、作业时刻、一级回收数量及初始箱池。内部不设批次、统一截止时间或每批一趟限制。正式求解使用 Gurobi MILP 和独立 ALNS，二者不相互调用。
+M6 在静态全信息、两级有限车队下，联合安排车辆多趟路线、作业时刻、一级回收数量及初始箱池。默认固定分仓，可选择联合优化每位顾客所属的前置仓。内部不设批次、统一截止时间或每批一趟限制。正式求解使用 Gurobi MILP 和独立 ALNS，二者不相互调用。
+
+## 选择分仓方式
+
+单例使用 `--free-assignment`，或在配置中设 `no_batch_options.free_assignment=true`。用 `--fixed-assignment` 可覆盖配置，恢复输入订单的分仓。CSV 基准的输入分仓取最近仓。自由模式保留全部候选仓，同一顾客的所有订单共用一个仓，送货和取箱可以由该仓的不同车辆执行。
+
+自由模式在结果的 `assignment` 记录顾客到前置仓的映射，在运行清单的 `input_order_satellites` 保留输入订单的仓。独立审计检查顾客集合、仓号以及每单的一级送达和回收站、二级送取车的出发仓，再按实际仓逐时回放两周期。固定模式沿用运行清单的 `order_satellites`。
+
+Python 接口用 `problem.with_options(free_assignment=True)` 建立自由实例。`problem.assigned(mapping)` 返回按给定顾客映射固定的 M6 实例，保留网络、费用、箱池上限和作业规则。[三单对照与七单限时验证](../output/experiments/m6_free_assignment_20261216/README.md)
 
 ## 规则和口径
 
-- 一个总仓，订单所属前置仓给定；每单一箱，容器同质、无损耗。首版明确拒绝多箱订单。
+- 一个总仓，每单一箱，容器同质、无损耗。首版明确拒绝多箱订单。
 - 总仓清洗耗时给定、能力不限；前置仓满箱和空箱暂存空间不限。
 - 两级均共享本层物理车队，允许多趟运行。一级任一趟可纯送、纯取或先完成全部配送再回收。取箱后须先回总仓才能发起下一趟配送，车辆可等待。二级车辆仍可交错送取。
 - 前置仓按实际取箱时间动态集中回收。每次一级取箱开始时，该仓已卸回且尚未取走的全部空箱一次取走。同一时刻刚卸完的空箱也须带走，之后卸回的留给下次。不同趟可以多次回到同一仓取箱。
@@ -37,6 +45,12 @@ N_min = max(0, max_t [累计截至t已开始装车领用的箱数 - 累计截至
 扫描结束后，按选定目标比较已审计的候选方案，在目标箱池上限下重新核验后共享可行上界。逐点原始JSON不改写；汇总记录原搜索状态、原费用及共享方案的来源上限，不跨点转移最优性声明。
 
 ## 精确模型
+
+自由分仓时，每位顾客 c 在前置仓 s 上有二元变量 y(c,s)，各仓之和为 1。订单在该仓的一级配送、一级取回、二级配送和二级取回覆盖量分别等于 y(c,s)。一级车辆跨仓共享，二级车辆在各仓独立计数。未选仓允许零趟。两单同仓时才要求同一时刻已就绪的空箱一并取走。总仓复用链允许前后订单属于不同仓。
+
+剪枝时对所有候选仓取最早下界和最晚上界，模型内再按所选仓加上对应的运输、装卸、交接及清洗耗时。自由模式允许紧凑二级弧和复用前缀。下文的固定仓里程下界和可选路线网络仅用于固定模式。
+
+自由模式还按启用仓集合构造[两级里程与箱费下界](../models/routing/model_6/exact/free_bounds.py)。对最多七单的两箱车算例，若最低界对应单仓，再尝试保留送取时窗及洗净库存的[二级车趟覆盖](../models/routing/model_6/exact/van_cover.py)。`milp_options={'free_bounds': False}` 可关闭此项。原生界保存在 `info.bound`，结合独立界后的下界保存在 `info.best_bound`。见[下界推导与规模验证](../output/experiments/m6_phase4_20261216/README.md)。
 
 `formulation.py` 构造完整弧式 MILP。二级按订单建送、取节点，一级按前置仓交接作业或订单动作建节点。流守恒、任务覆盖和节点顺序约束消除子回路，重量和体积变量检查容量。每个启用的趟次指派物理车辆，并按装车时间排序，同车各趟不重叠。时序连接一级供货、二级准备、顾客使用、二级卸回、一级回收及清洗。
 
@@ -85,6 +99,12 @@ N_min = max(0, max_t [累计截至t已开始装车领用的箱数 - 累计截至
 
 ## ALNS
 
+自由分仓时，[分仓搜索](../models/routing/model_6/alns/assignment.py)尝试输入仓、最近仓、集中到一个仓、整仓合并、顾客移动和交换。各候选重新构造两级车趟并计算全局库存。候选共享时间和迭代预算，保留部分预算继续改善当前最好分仓的路线。限时搜索只给可行上界。
+
+自由模式默认增加[分次供货候选](../models/routing/model_6/alns/supply.py)。按二级车回仓顺序拆出早回收，允许晚送订单等到箱子洗净再补货。相邻送达窗的两单可以共用二级车，晚回的空箱留待下一趟一级车接走。构造消耗计入总时限，使用 `solve_alns(..., pool_search=False)` 可以复跑原分仓搜索。
+
+[第五阶段同预算实验](../output/experiments/m6_phase5_20261216/README.md)在固定仓和先分仓的调度环节也显式尝试上述构造，限制每单使用已锁定的仓，耗时从调度预算中扣除。单独调用固定仓求解器的默认流程保持不变。
+
 状态是两级路线、物理车趟序和清洗等待关联。评价器通过先后关系图最长路计算日程，独立审计器重新检查。
 
 冷启动直接读取订单和路网。箱池上限覆盖全部订单、单趟载荷和车辆趟数允许时，额外尝试一趟跨仓配送和一趟集中回收。一级按行驶费用增量插入前置仓，并试反向和交付期限顺序。二级在各仓分别估算合趟能节省的里程、趟费和工时，优先复用现有车辆。
@@ -109,6 +129,8 @@ N_min = max(0, max_t [累计截至t已开始装车领用的箱数 - 累计截至
 
 ```bash
 .venv/bin/python main.py route --model 6 --solver alns --pool-max 4 --time 10
+.venv/bin/python main.py route --model 6 --case data/jakarta/small/CS4_007.csv --free-assignment --solver exact --exact-time 70
+.venv/bin/python main.py route --model 6 --case data/jakarta/small/CS4_007.csv --free-assignment --solver alns --pool-caps 7 5 4 --time 10
 .venv/bin/python main.py route --model 6 --solver exact --exact-backend gurobi --pool-max 4 --exact-time 60
 # Gurobi需要有效许可证
 .venv/bin/python main.py route --model 6 --solver exact --exact-backend gurobi --exact-time 60

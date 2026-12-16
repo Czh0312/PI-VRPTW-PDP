@@ -14,6 +14,16 @@ def audit_solution(problem, result, *, repeat=True):
     def fail(code, **details):
         errors.append(dict(code=code, **details))
     try:
+        if problem.free_assignment or 'assignment' in result:
+            try:
+                fixed = problem.assigned(result.get('assignment'))
+            except ValueError as exc:
+                fail('INVALID_ASSIGNMENT', detail=str(exc))
+                return dict(valid=False, errors=errors, periodic_replay=dict(valid=False))
+            if not problem.free_assignment and fixed.orders != problem.orders:
+                fail('FIXED_ASSIGNMENT_MISMATCH')
+            else:
+                problem = fixed
         return _audit(problem, result, errors, fail, repeat)
     except (KeyError, TypeError, ValueError, IndexError, OverflowError) as exc:
         fail('MALFORMED_SOLUTION', detail=str(exc))

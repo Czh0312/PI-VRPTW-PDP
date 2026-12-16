@@ -1,1 +1,1 @@
-"""M6: calendar-free, fixed-assignment reusable-container routing."""
+"""M6: calendar-free reusable-container routing with fixed or free assignment."""

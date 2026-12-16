@@ -4,6 +4,12 @@
 | --- | --- |
 | 当前六模型单例 | `main.py route --case S03 --model N` |
 | 按规模或编号批量运行 | `experiments.runs.run_current_benchmark --models 3 4 5 6 --sizes small --solver alns --seconds 10` |
+| 雅加达单期补测与三单联合选仓验证 | `experiments.joint_assignment.small` · [结果与复现](../output/experiments/joint_assignment_20261216/README.md) |
+| M6 原生自由分仓与逐仓枚举对照 | `experiments.joint_assignment.verify_free` · [复验记录](../output/experiments/m6_free_assignment_20261216/README.md) |
+| M6 自由分仓下界与箱池优化，7、20、50 单 | `experiments.joint_assignment.phase4` · `experiments.joint_assignment.verify_phase4` · [实验与复现](../output/experiments/m6_phase4_20261216/README.md) |
+| M6 固定仓、先分仓与联合优化的同预算对照 | `experiments.joint_assignment.phase5` · `experiments.joint_assignment.verify_phase5` · [实验与复现](../output/experiments/m6_phase5_20261216/README.md) |
+| M6 清洗时间、箱池上限、运输费率比和同址仓的敏感性 | `experiments.joint_assignment.phase6` · `experiments.joint_assignment.verify_phase6` · `experiments.joint_assignment.phase6_small` · [结果与临界点](../output/experiments/m6_phase6_20261216/README.md) |
+| 纸箱与循环箱的持平单价、最低经济箱量和寿命 | `experiments.joint_assignment.phase7` · `experiments.joint_assignment.verify_phase7` · [包装经济性与复现步骤](../output/experiments/m6_phase7_20261216/README.md) |
 | 雅加达 M6 分次回收与紧箱池验证 | `experiments.analysis.jakarta_tight` · [报告](../output/experiments/jakarta_tight_20261214/report.md) |
 | 雅加达 M5、M6 箱池与时限对照 | `experiments.runs.run_jakarta_pool` · `experiments.analysis.jakarta_pool` |
 | 单批四模型经济对照 | `main.py compare-single-batch` |
@@ -14,7 +20,9 @@
 
 实验预算、种子和证明范围随结果保存。新实验默认从 `basetest` 读取算例编号对应的 CSV 表和规模配置。旧实验按原有配置与编号阅读和复跑。[基础算例](../data/basetest/README.md) · [旧脚本](../archive/experiments/pre_renumbering_20261113/README.md) · [历史结果](../output/history/pre_renumbering_20261113/README.md)
 
-六模型需要相同营业窗口时，批跑加 `--fixed-work-window`。此设置随 `--replay-bundle` 保存。模拟基准使用 08:00–21:00，雅加达使用 07:00 至次日 07:00。省略时保留各模型原有作业边界。固定窗口仍允许 M5 优化批次数和分界，M6 仍按连续时间调度。
+批跑包含 M6 时，可以向 `experiments.runs.run_current_benchmark` 传 `--m6-free-assignment`。该选项只影响 M6，随 `plan.json` 和复现包保存。默认仍固定分仓。对照两种分仓方式时分两次运行，使用不同输出目录。
+
+批跑同时包含一次性包装（M1、M2）和循环箱（M3–M6）时，自动对齐到数据集营业窗口。只比较循环箱模型时可用 `--fixed-work-window` 指定相同窗口。此设置随 `--replay-bundle` 保存。模拟基准使用 08:00–21:00，雅加达使用 07:00 至次日 07:00。单独运行各模型仍保留原有作业边界。批跑在求解前校验费率哈希，并写入 `plan.json`。固定窗口仍允许 M5 优化批次数和分界，M6 仍按连续时间调度。
 
 ```sh
 .venv/bin/python -m experiments.runs.run_current_benchmark --models 1 2 3 4 5 6 \

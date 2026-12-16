@@ -3,11 +3,13 @@
 There are no batch fields in the physical problem. Legacy batch annotations
 may be read as source metadata, but never constrain M6 order assignments.
 """
+from copy import copy
 from dataclasses import dataclass, asdict, replace
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import csv
 import math
 
+from models.common.cycle.assignment import validate_assignment
 from models.common.cycle.instance import Order
 from models.common.cycle.policy import daily_cycle_bounds, integer, nonnegative
 from models.common.data_loader import parse_dataset, read_order_rows
@@ -81,7 +83,6 @@ class NoBatchPolicy:
 class NoBatchInstance:
     model_number = 6
     reusable = True
-    free_assignment = False
     task_kinds = ('d', 'p')
 
     def __init__(self, network, orders, policy, options=None, *, no_work_window=False, economic_config=None):
@@ -99,9 +100,12 @@ class NoBatchInstance:
         self.total = len(self.orders)
         self.options = dict(options or {})
         permitted = {'pool_max', 'objective', 'transport_budget', 'e1_distance_cost', 'e2_distance_cost',
-                     'e1_max_trips_per_vehicle'}
+                     'e1_max_trips_per_vehicle', 'free_assignment'}
         if set(self.options)-permitted:
             raise ValueError(f'Unknown M6 options: {sorted(set(self.options)-permitted)}')
+        self.free_assignment = self.options.get('free_assignment', False)
+        if type(self.free_assignment) is not bool:
+            raise ValueError('free_assignment must be boolean')
         self.pool_max = integer(self.options.get('pool_max', self.total), 'pool_max')
         self.objective_mode = self.options.get('objective', 'total_cost' if economic_config else 'transport')
         if self.objective_mode not in ('total_cost', 'transport', 'min_pool'):
@@ -126,7 +130,7 @@ class NoBatchInstance:
             if o.count != 1:
                 raise ValueError('M6 v1 requires one container per order')
             if not o.id or o.satellite not in self.satellites or o.customer not in customers:
-                raise ValueError('Invalid order identity or fixed warehouse assignment')
+                raise ValueError('Invalid order identity or input warehouse assignment')
             nonnegative(o.goods_weight, 'goods_weight')
             for value in (o.service_time, o.min_use_time):
                 integer(value, 'order duration')
@@ -175,6 +179,16 @@ class NoBatchInstance:
         return NoBatchInstance(self.network, self.orders, self.operating_policy,
                                {'objective': self.objective_mode, **self.options, **options},
                                no_work_window=self.no_work_window, economic_config=self.cost_profile.config)
+
+    def assigned(self, assignment):
+        """Fix one satellite per customer, sharing the validated network and clock."""
+        selected = validate_assignment(self, assignment)
+        fixed = copy(self)
+        fixed.free_assignment = False
+        fixed.options = {**self.options, 'free_assignment': False}
+        fixed.orders = tuple(replace(o, satellite=selected[o.customer]) for o in self.orders)
+        fixed.order_map = {o.id: o for o in fixed.orders}
+        return fixed
 
 
 def load_instance(config, fleet_config):

@@ -118,6 +118,14 @@ def resolve_project_path(path: str | Path) -> Path:
     return candidate
 
 
+def dataset_economic_path(dataset: Path) -> Path:
+    """Use the same default for every model, audit and frozen study."""
+    root = dataset.resolve()
+    if root == PROJECT_ROOT / 'data' / 'jakarta':
+        return root / 'economic_single_period.json'
+    return root / DATASET_ECONOMIC_FILENAME
+
+
 def resolve_dataset_root(path: str | Path) -> Path:
     """Resolve an explicit dataset directory, including the former benchmark root."""
     root = resolve_project_path(path)
@@ -232,11 +240,6 @@ def load_routing_case(path: str | Path, *, model=None, use_pool_config=True) -> 
         reference = case.pop('benchmark_case')
         table = case_path(BENCHMARK_ROOT, reference) if is_case_id(reference) else resolve_project_path(reference)
         default_case = load_case(table)
-        # Use the monthly-payroll scenario for the four Jakarta comparisons.
-        # An explicit economic_config in the experiment still takes precedence.
-        selected = model if model is not None else case.get('model', 3)
-        if selected in (1, 3, 5, 6) and table.resolve().parent.parent == PROJECT_ROOT / 'data' / 'jakarta':
-            default_case['economic_config'] = str(table.resolve().parent.parent / 'economic_single_period.json')
         case = _merge_config(default_case, case)
         case.setdefault('model', 3)
         case = _select_benchmark_model(case, model)
