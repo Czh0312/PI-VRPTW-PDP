@@ -52,8 +52,18 @@ def main(argv=None):
 
 def run(args, parser, out):
     dataset = resolve_dataset_root(args.dataset)
+    # Keep blind cases out of implicit batches. A frozen bundle already contains
+    # exactly the selected inputs, and must not consult the development index.
+    paths = case_paths(dataset)
+    if not args.replay_input_paths and not args.cases and (
+            dataset == PROJECT_ROOT / 'data/jakarta_v2' or
+            ((dataset / 'development.csv').is_file() and (dataset / 'design.json').is_file()
+             and read(dataset / 'design.json').get('version') == 'jakarta_v2')):
+        from experiments.joint_assignment.phase8_inputs import development_paths
+        allowed = set(development_paths(dataset))
+        paths = [p for p in paths if p in allowed]
     rows = []
-    for path in case_paths(dataset):
+    for path in paths:
         reference = path.relative_to(PROJECT_ROOT) if path.is_relative_to(PROJECT_ROOT) else path
         rows.append(dict(case_info(path), case_path=reference.as_posix()))
     known = {row['base_case_id'] for row in rows}

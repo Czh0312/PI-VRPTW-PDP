@@ -52,11 +52,11 @@ def extract_solution(context, x):
                     orders = [a[0] for a in assigned]
                     if visits and (visits[-1]['site_id'],visits[-1]['kind'],visits[-1]['start']) == (site,kind,start):
                         visits[-1]['order_ids'].extend(orders)
-                        visits[-1]['quantity'] += len(orders)
+                        visits[-1]['quantity'] += problem.boxes(orders)
                     else:
-                        visits.append(dict(site_id=site, kind=kind, start=start, order_ids=orders, quantity=len(orders)))
+                        visits.append(dict(site_id=site, kind=kind, start=start, order_ids=orders, quantity=problem.boxes(orders)))
                 else:
-                    visits.append(dict(order_id=oid, kind=kind, start=start))
+                    visits.append(dict(order_id=oid, kind=kind, quantity=problem.order_map[oid].count, start=start))
             vehicle = next(i for i,v in enumerate(r['vehicle']) if v.value(x) > .5)
             trip = dict(trip_id=r['label'], vehicle_id=vehicle, loading_start=time(r['start']),
                         departure=time(r['departure']), return_complete=time(r['end']), events=visits)

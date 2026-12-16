@@ -37,11 +37,17 @@ def prepare_warm_start(problem, result):
     for t in result['e1_trips']:
         for e in t['events']:
             for oid in e['order_ids']:
-                if e['kind']=='d':issued.append((t['loading_start'],oid))
-                else:returned.append((t['return_complete']+problem.operating_policy.cleaning_duration,oid))
+                units = problem.order_map[oid].count
+                if e['kind'] == 'd':
+                    issued.extend([(t['loading_start'], oid)] * units)
+                else:
+                    returned.extend([(t['return_complete'] + problem.operating_policy.cleaning_duration, oid)] * units)
     free=list(sorted(returned))
     for time,oid in sorted(issued):
         eligible=[(i,t,a) for i,(t,a) in enumerate(free) if t<=time and a!=oid]
         if eligible:
-            i,_,a=max(eligible,key=lambda x:x[1]);free.pop(i);state.reuse.append((a,oid))
+            i, _, a = max(eligible, key=lambda x:x[1])
+            free.pop(i)
+            if (a, oid) not in state.reuse:
+                state.reuse.append((a, oid))
     return state, incumbent

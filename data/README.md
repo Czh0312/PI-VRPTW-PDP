@@ -2,6 +2,8 @@
 
 | 数据集 | 使用场景 | 算例 |
 | --- | --- | --- |
+| [jakarta_strict_v1](jakarta_strict_v1/README.md) | 毕设主实验，六模型共享严格异址网络 | 105 个主算例和 630 份配对输入，仅开发集 |
+| [jakarta_v2](jakarta_v2/README.md) 与 [jakarta_v2_pairs](jakarta_v2_pairs/README.md) | 历史同址对照与移仓来源 | 保留原始文件，45 个留出例继续封存 |
 | [basetest](basetest/README.md) | 模拟基准，使用统一的模拟费率 | 27 例，每种规模 9 例，分别为 7、20、50 位顾客 |
 | [jakarta](jakarta/README.md) | 雅加达企业典型日配送数据与中国人民币成本情景 | 15 例，每个枢纽各有 7、20、50 单的嵌套样本。附逐单溯源和成本依据 |
 

@@ -176,7 +176,10 @@ def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue
         for group in groups.values():
             earlier_vehicle_uses = [Expr() for _ in group[0]['vehicle']]
             entries = defaultdict(dict)
-            order_counts = Counter(sites[oid] for oid, kind in group[0]['order_assignments'] if kind == 'd')
+            order_counts = Counter()
+            for oid, kind in group[0]['order_assignments']:
+                if kind == 'd':
+                    order_counts[sites[oid]] += problem.order_map[oid].count
             for route in group:
                 model.budget()
                 visit_sites = route['visit_sites']
@@ -188,7 +191,8 @@ def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue
                             entries[visit_sites[b]].update(arc.terms)
                 for kind in ('d', 'p'):
                     # Full boxes coexist at departure and empties coexist at return.
-                    model.le(sum(x for a, x in route['assignments'].items() if a[1] == kind), pool)
+                    model.le(sum(problem.order_map[a[0]].count*x for a, x in route['assignments'].items()
+                                 if a[1] == kind), pool)
                 for v, selected in enumerate(route['vehicle'][1:], 1):
                     model.le(selected, earlier_vehicle_uses[v - 1])
                 earlier_vehicle_uses = [old + new for old, new in zip(earlier_vehicle_uses, route['vehicle'])]
@@ -207,7 +211,9 @@ def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue
                 base = group[0]['base']
                 for site in order_counts:
                     model.ge(Expr(entries[site]), assignment[site, base] if assignment else 1)
-                _add_e2_reuse_conflicts(model, group, physical['orders'], outgoing, incoming)
+                # Only unit orders have at most one predecessor and one successor.
+                if not problem.multi_box:
+                    _add_e2_reuse_conflicts(model, group, physical['orders'], outgoing, incoming)
                 if problem.operating_policy.cleaning_duration > 0:
                     actions = group[0]['assignments']
                     local = {(a,b): link for (a,b), link in reuse_links.items()
@@ -218,4 +224,5 @@ def add_route_cuts(model, problem, routes, pool, physical, reuse_links, *, issue
 
     if problem.operating_policy.cleaning_duration > 0:
         _reuse_orders(model, routes['e1'], reuse_links, reuse_prefix)
-    _add_saturated_pool_cuts(model, problem, e2_groups, pool, physical, outgoing, incoming, issue, clean)
+    if not problem.multi_box:
+        _add_saturated_pool_cuts(model, problem, e2_groups, pool, physical, outgoing, incoming, issue, clean)

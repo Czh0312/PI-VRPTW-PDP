@@ -91,7 +91,8 @@ def run_case(config,fleet,*,output=None,case_path=None,pool_caps=None,initial_re
                economic_profile=problem.cost_profile.config,economic_profile_hash=problem.cost_profile.hash,
                source_sha256=source_sha256,
                input_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(set(inputs))},
-               scope=scope+'; one container/order; no batches; all orders known; unlimited cleaning/storage'))
+               order_count=problem.order_count, container_uses=problem.total,
+               scope=scope+'; indivisible orders; no batches; all orders known; unlimited cleaning/storage'))
     if initial_result is not None:write_json(out/'initial_result.json',initial_result)
     caps=[problem.pool_max] if pool_caps is None else list(pool_caps)
     results=[];frontier=[];previous=initial_result

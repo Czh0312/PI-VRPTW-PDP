@@ -47,7 +47,7 @@ def capacity_ok(problem, route):
     capw = f.e1_weight_cap if route.layer == 'e1' else f.e2_weight_cap
     capv = f.e1_volume_cap if route.layer == 'e1' else f.e2_volume_cap
     w = sum(problem.task(oid,kind)[1] for oid,kind in route.actions if kind == 'd')
-    v = sum(f.container_volume for _,kind in route.actions if kind == 'd')
+    v = sum(problem.task(oid,kind)[2] for oid,kind in route.actions if kind == 'd')
     if w > capw+1e-7 or v > capv+1e-7:
         return False
     collecting = False
@@ -57,7 +57,7 @@ def capacity_ok(problem, route):
                 return False
             collecting = collecting or kind == 'p'
         sign = -1 if kind == 'd' else 1
-        w += sign*problem.task(oid,kind)[1]; v += sign*f.container_volume
+        w += sign*problem.task(oid,kind)[1]; v += sign*problem.task(oid,kind)[2]
         if not -1e-7 <= w <= capw+1e-7 or not -1e-7 <= v <= capv+1e-7:
             return False
     return True

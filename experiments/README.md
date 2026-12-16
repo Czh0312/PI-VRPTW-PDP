@@ -1,5 +1,13 @@
 # 实验入口
 
+M6 初解稳定性对照从 [compare_stability](joint_assignment/compare_stability.py) 进入。[V4 初解构造](joint_assignment/stable_seed.py)按波次定额筛选，保留原有求解预算。[逐单回放](joint_assignment/audit_stability.py)同时核验初解和最终方案。[重复实验、逐对结果与复核命令](../output/experiments/m6_strict_v4_20261216/README.md)
+
+最紧一级运力下的 50 单调度改进从 [compare_reuse](joint_assignment/compare_reuse.py) 进入。[调度器](joint_assignment/dispatch_v3.py)按波次重建补货与回收路线，[库存检查](joint_assignment/wash_schedule.py)联动装车和清洗。[开发集扩展](joint_assignment/development_reuse.py)沿用同一方法。[报告和复核命令](../output/experiments/m6_strict_v3_20261216/README.md)
+
+M6 的调度改进实验从 [compare_dispatch](joint_assignment/compare_dispatch.py) 进入，首轮候选见 [dispatch_v2](joint_assignment/dispatch_v2.py)，紧张运力追加试验见 [capacity_dispatch](joint_assignment/capacity_dispatch.py)。[结果与复核命令](../output/experiments/m6_strict_v2_20261216/README.md)明确区分旧版同机复跑、锁定运费分仓和联合求解。
+
+毕业设计的正式比较使用[严格异址两级网络方案](../docs/strict_two_echelon_v1.md)。先运行 [strict_inputs](joint_assignment/strict_inputs.py) 核对开发集，再用 [strict_experiment](joint_assignment/strict_experiment.py) 运行六模型，并以 [verify_strict](joint_assignment/verify_strict.py) 逐单验收。[复核和新建实验命令](../output/experiments/m6_strict_v1_20261216/README.md)按依赖顺序列出。早期同址脚本只用于复现历史。
+
 | 任务 | 入口 |
 | --- | --- |
 | 当前六模型单例 | `main.py route --case S03 --model N` |
@@ -10,6 +18,10 @@
 | M6 固定仓、先分仓与联合优化的同预算对照 | `experiments.joint_assignment.phase5` · `experiments.joint_assignment.verify_phase5` · [实验与复现](../output/experiments/m6_phase5_20261216/README.md) |
 | M6 清洗时间、箱池上限、运输费率比和同址仓的敏感性 | `experiments.joint_assignment.phase6` · `experiments.joint_assignment.verify_phase6` · `experiments.joint_assignment.phase6_small` · [结果与临界点](../output/experiments/m6_phase6_20261216/README.md) |
 | 纸箱与循环箱的持平单价、最低经济箱量和寿命 | `experiments.joint_assignment.phase7` · `experiments.joint_assignment.verify_phase7` · [包装经济性与复现步骤](../output/experiments/m6_phase7_20261216/README.md) |
+| 第八阶段清洗、运价比和同址条件 | `experiments.joint_assignment.phase8_sensitivity` · `verify_phase8_sensitivity` · [配对结果、补充回放和复现](../output/experiments/m6_phase8_20261216/sensitivity/README.md) |
+| 第八阶段分波、运力和箱池上限 | `experiments.joint_assignment.phase8_caps` · `verify_phase8_caps` · [四档结果、补充验证和复现](../output/experiments/m6_phase8_20261216/caps_final/README.md) |
+| 第八阶段配对情景、多箱精确验证和开发集对照 | `experiments.joint_assignment.phase8_scenarios` · `phase8_exact` · `phase8_pilot` · `verify_phase8_pilot` · [假设与索引](../data/jakarta_v2_pairs/README.md) · [结果与复现命令](../output/experiments/m6_phase8_20261216/paired/README.md) |
+| 第八阶段互斥抽样、输入核验和开发集试跑 | `tools.data.build_jakarta_v2` · `tools.audit.audit_jakarta_v2` · `experiments.joint_assignment.phase8_smoke` · [算例](../data/jakarta_v2/README.md) · [核验与复现](../output/experiments/m6_phase8_20261216/README.md) |
 | 雅加达 M6 分次回收与紧箱池验证 | `experiments.analysis.jakarta_tight` · [报告](../output/experiments/jakarta_tight_20261214/report.md) |
 | 雅加达 M5、M6 箱池与时限对照 | `experiments.runs.run_jakarta_pool` · `experiments.analysis.jakarta_pool` |
 | 单批四模型经济对照 | `main.py compare-single-batch` |

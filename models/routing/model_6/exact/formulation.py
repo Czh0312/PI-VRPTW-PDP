@@ -77,7 +77,11 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
         raise ValueError('M6 formulation switches must be booleans or None')
     if any(type(flag) is not bool for flag in (segment_network, paid_routes, work_bounds)):
         raise ValueError('segment_network, paid_routes and work_bounds must be boolean')
-    compact_e2 = Q >= 10 if compact_e2 is None else compact_e2
+    # Segment columns and the specialized mileage proof rely on unit
+    # demands and the original full-day calendar. Keep the general arc MILP.
+    if problem.multi_box or p.vehicle_deadline < p.cycle_end:
+        segment_network = mileage_bounds = False
+    compact_e2 = problem.order_count >= 10 if compact_e2 is None else compact_e2
     reuse_prefix = Q >= 10 if reuse_prefix is None else reuse_prefix
     free = problem.free_assignment
     free_bounds = free if free_bounds is None else free_bounds
@@ -154,12 +158,13 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
                        and Q * f.container_volume <= f.e1_volume_cap)
 
     def route_group(layer, actions, base, vehicles, trip_cap):
-        count = min(2*Q, len(actions), vehicles*trip_cap)
+        count = min(2*problem.order_count, len(actions), vehicles*trip_cap)
         cap_w = f.e1_weight_cap if layer == 'e1' else f.e2_weight_cap
         cap_v = f.e1_volume_cap if layer == 'e1' else f.e2_volume_cap
         action_weights = {a: problem.task(*a[:2])[1] for a in actions}
         big_w = 2*cap_w+sum(action_weights.values())+1
-        big_v = 2*cap_v+len(actions)*f.container_volume+1
+        action_volumes = {a: problem.task(*a[:2])[2] for a in actions}
+        big_v = 2*cap_v+sum(action_volumes.values())+1
         turn = p.e1_turnaround_time if layer == 'e1' else p.e2_turnaround_time
         prep = p.e1_load_time if layer == 'e1' else p.e2_dispatch_prep_time
         unload = p.depot_return_unload_time if layer == 'e1' else p.e2_return_unload_time
@@ -257,21 +262,21 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
                     served[visit], visit_times[visit] = active, visit_time
                     if not implicit_load:
                         visit_weights[visit] = sum(action_weights[a] * assigned[a] for a in covered)
-                        visit_volumes[visit] = f.container_volume * sum(assigned[a] for a in covered)
+                        visit_volumes[visit] = sum(action_volumes[a] * assigned[a] for a in covered)
             else:
                 rank, weight, volume = shared_load
                 served, visit_weights = assigned, action_weights
                 visit_times = {a: times[layer][a[:2]] for a in visits}
-                visit_volumes = dict.fromkeys(visits, f.container_volume)
+                visit_volumes = action_volumes
             m.eq(sum(vehicle), used)
             m.eq(sum(first.values()), used); m.eq(sum(last.values()), used)
             m.ge(start, H*(1-used)); m.ge(end, H*(1-used))
             m.eq(depart, start+prep*has_delivery)
-            m.le(end, H-turn*used)
+            m.le(end, H-(turn + p.cycle_end - p.vehicle_deadline)*used)
             m.le(has_delivery, sum(z for a, z in served.items() if a[1] == 'd'))
             m.le(has_delivery, used)
             initial_w = sum(action_weights[a]*z for a,z in assigned.items() if a[1]=='d')
-            initial_v = sum(f.container_volume*z for a,z in assigned.items() if a[1]=='d')
+            initial_v = sum(action_volumes[a]*z for a,z in assigned.items() if a[1]=='d')
             if shared:
                 # All first-stop load rows of one trip use the same two sums.
                 load_w = m.var('init_w_'+label, 0, cap_w, False)
@@ -349,11 +354,11 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
                      + sum(common_arcs[a,b] for b in successors[a]), target)
         # Every outbound item is aboard at departure. Round the two aggregate
         # capacity inequalities on integer trips, independently for each base.
-        # The E1 fleet always serves Q orders. A free E2 base can be idle.
+        # The E1 fleet always serves Q boxes. A free E2 base can be idle.
         deliveries = [a for a in (nodes if layer == 'e1' else actions) if a[1] == 'd']
         need = 0
         for load, capacity in ((fsum(problem.task(*a)[1] for a in deliveries), cap_w),
-                               (len(deliveries) * f.container_volume, cap_v)):
+                               (fsum(problem.task(*a)[2] for a in deliveries), cap_v)):
             if capacity > 0:
                 need = max(need, ceil((load - 1e-7 * len(deliveries)) / capacity))
         if need > 1 and not (free and layer == 'e2'):
@@ -410,15 +415,27 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
     _collect_all_ready(m, problem, routes['e1'], times['e1'], ready, H, assignment)
     links = {(a.id,b.id):m.var(f'reuse_{a.id}_{b.id}') for a in problem.orders for b in problem.orders
              if a.id != b.id and physical['orders'][a.id]['clean_lb']<=physical['orders'][b.id]['issue_ub']}
-    chain_rank = {o.id:m.var('chain_rank_'+o.id, 1, Q) for o in problem.orders}
+    # One binary arc orders the two trips in time. Integer flow counts
+    # interchangeable washed boxes, never extra customer visits. A donor
+    # may supply several later orders, and one order may have several donors.
+    reuse = {}
+    for (a, b), active in links.items():
+        capacity = min(problem.order_map[a].count, problem.order_map[b].count)
+        units = active
+        if capacity > 1:
+            units = m.var(f'washed_units_{a}_{b}', 0, capacity)
+            m.le(units, capacity*active)
+            m.ge(units, active)
+        reuse[a, b] = units
+    chain_rank = {o.id:m.var('chain_rank_'+o.id, 1, problem.order_count) for o in problem.orders}
     for o in problem.orders:
-        m.le(sum(x for (a,b),x in links.items() if a == o.id), 1)
-        m.le(sum(x for (a,b),x in links.items() if b == o.id), 1)
+        m.le(sum(x for (a,b),x in reuse.items() if a == o.id), o.count)
+        m.le(sum(x for (a,b),x in reuse.items() if b == o.id), o.count)
     for (a,b),x in links.items():
         m.conditional_ge(x, issue[b], clean[a], M)
         m.conditional_ge(x, chain_rank[b], chain_rank[a]+1, Q+1)
     pool = m.var('container_pool', 0, min(Q, problem.pool_max))
-    m.eq(pool, Q-sum(links.values()))
+    m.eq(pool, Q-sum(reuse.values()))
     m.ge(pool,physical['pool_lower_bound'])
     add_route_cuts(m, problem, routes, pool, physical, links, issue=issue, clean=clean,
                    reuse_prefix=reuse_prefix, assignment=assignment)
@@ -453,7 +470,7 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
         m.eq(bill, m.objective)
         m.objective = bill
     ctx = dict(routes=routes, assignment=assignment, times=times, issue=issue, clean=clean, pool=pool,
-               links=links, transport_cost=transport_cost, problem=problem, physical_bounds=physical,
+               links=links, reuse_units=reuse, transport_cost=transport_cost, problem=problem, physical_bounds=physical,
                grouped_e1_visits=grouped_e1_visits, compact_e2=compact_e2, reuse_prefix=reuse_prefix,
                mileage_bounds=limits, free_bounds=joint_limits, implicit_e1_load=full_truck_fits)
     if segment_network:

@@ -60,14 +60,44 @@ def split_returns(problem, state, value):
 
 
 def supply_seed(problem, deadline):
+    """Compare release-aware construction and legacy supply under one deadline."""
+    from .release import release_seed
+    start = perf_counter()
+    # Leave time for stitching adjacent bands together when a single truck
+    # can cover them after the later release. Split loads remain essential
+    # when a whole time band already exceeds truck capacity.
+    f = problem.fleet
+    constrained = (problem.total*f.container_volume > f.e1_volume_cap+1e-7
+                   or problem.total*f.container_weight+sum(o.goods_weight for o in problem.orders)
+                   > f.e1_weight_cap+1e-7)
+    share = .55 if constrained else .32
+    proposal, count = release_seed(problem, start + share*(deadline-start))
+    old, checked = _supply_seed(problem, deadline)
+    if proposal is None or old is None:
+        return proposal or old, count + checked
+
+    def key(candidate):
+        plan = candidate[1]
+        audit = plan['audit']
+        tie = audit['transport_cost'] if problem.objective_mode == 'min_pool' else plan['container_pool_size']
+        return round(audit['objective'], 10), tie
+
+    return min((old, proposal), key=key), count + checked
+
+
+def _supply_seed(problem, deadline):
     """Rank candidate supply splits, then construct and audit actual vehicle trips."""
     p, f = problem.operating_policy, problem.fleet
-    if (problem.total < 4 or problem.total > 100 or len(problem.satellites) > 10
+    if (problem.order_count < 4 or problem.order_count > 100 or len(problem.satellites) > 10
             or perf_counter() >= deadline):
         return None, 0
     dist, depot = problem.distance, problem.depot
     orders = problem.orders
     items = tuple(range(len(orders)))
+    # Avoid exhausting the seed budget ranking layouts without constructing
+    # any. This applies to the initial heuristic only, not the search domain.
+    now = perf_counter()
+    ranking_stop = now + .48*(deadline-now) if len(items) >= 32 else deadline
     # A locked-policy comparison may use the same route construction.
     # Never propose a different customer mapping for a fixed problem.
     allowed = problem.satellites if problem.free_assignment else {o.satellite for o in orders}
@@ -92,6 +122,14 @@ def supply_seed(problem, deadline):
         a, b = orders[i].customer, orders[j].customer
         return dist(site, a) + dist(a, b) + dist(b, site)
 
+    def demand(group):
+        return sum(orders[i].count for i in group)
+
+    def pair_fits(i, j):
+        boxes = orders[i].count + orders[j].count
+        return (boxes*f.container_volume <= f.e2_volume_cap+1e-7 and
+                boxes*f.container_weight + orders[i].goods_weight + orders[j].goods_weight <= f.e2_weight_cap+1e-7)
+
     @lru_cache(None)
     def match(site, group):
         # Minimum distance pairs for a small set, or greedy savings for
@@ -100,7 +138,7 @@ def supply_seed(problem, deadline):
             return 0., ()
         if len(group) > 12:
             edges = sorted((min(pair(site, i, j), pair(site, j, i))-pair(site, i, i)-pair(site, j, j), i, j)
-                           for i, j in combinations(group, 2))
+                           for i, j in combinations(group, 2) if pair_fits(i, j))
             unused, trips = set(group), []
             for saving, i, j in edges:
                 if saving < 0 and i in unused and j in unused:
@@ -113,6 +151,8 @@ def supply_seed(problem, deadline):
         best = cost + pair(site, i, i), ((i,),) + tail
         for k in range(1, len(group)):
             j = group[k]
+            if not pair_fits(i, j):
+                continue
             cost, tail = match(site, group[1:k] + group[k+1:])
             choice = cost + min(pair(site, i, j), pair(site, j, i)), ((i, j),) + tail
             best = min(best, choice)
@@ -136,9 +176,12 @@ def supply_seed(problem, deadline):
         if not problem.free_assignment:
             return [fixed_layout(group)]
         plans = {}
-        for count in range(1, min(len(group), len(sites))+1):
+        max_sites = min(len(group), len(sites))
+        if len(items) >= 32:
+            max_sites = min(max_sites, 3)
+        for count in range(1, max_sites+1):
             for selected in combinations(sites, count):
-                if perf_counter() >= deadline:
+                if perf_counter() >= ranking_stop:
                     break
                 blocks = defaultdict(list)
                 for i in group:
@@ -227,7 +270,7 @@ def supply_seed(problem, deadline):
 
     def plans():
         def rank(plan):
-            count = max(sum(len(g) for _, g in blocks) for _, _, blocks in plan)
+            count = max(sum(demand(g) for _, g in blocks) for _, _, blocks in plan)
             cost = sum(row[0] for row in plan)
             return (count, cost) if problem.objective_mode == 'min_pool' else (cost + count*box, count)
 
@@ -240,7 +283,7 @@ def supply_seed(problem, deadline):
                     if perf_counter() >= deadline:
                         break
                     groups = tuple(tuple(i for i in items if labels[i] == k) for k in range(count))
-                    if not all(groups) or max(map(len, groups)) > problem.pool_max:
+                    if not all(groups) or max(map(demand, groups)) > problem.pool_max:
                         continue
                     if any(max(orders[i].pickup_window[0] for i in a) >=
                            min(orders[i].delivery_window[1] for i in b) for a, b in zip(groups, groups[1:])):
@@ -258,7 +301,14 @@ def supply_seed(problem, deadline):
             groups = defaultdict(list)
             for i in items:
                 groups[sum(orders[i].delivery_window[0] >= cut for cut in cuts)].append(i)
-            if max(map(len, groups.values())) > problem.pool_max:
+            # This constructor sends one truck per band. Discard only that
+            # topology when no truck can carry it or a release is too late.
+            if any(demand(g) > problem.pool_max
+                   or demand(g)*f.container_volume > f.e1_volume_cap+1e-7
+                   or sum(orders[i].goods_weight for i in g)+demand(g)*f.container_weight > f.e1_weight_cap+1e-7
+                   or max(orders[i].release_time or p.cycle_start for i in g)+p.e1_load_time
+                   > min(orders[i].delivery_window[1] for i in g)
+                   for g in groups.values()):
                 continue
             choices = [alternatives(tuple(groups[k]))[:4 if len(cuts) == 2 else 10] for k in sorted(groups)]
             candidates.extend(product(*choices))
@@ -275,6 +325,8 @@ def supply_seed(problem, deadline):
         dates = sorted(bands)
         for a, b in zip(dates, dates[1:]):
             for left, right in product(bands[a], bands[b]):
+                if not pair_fits(left, right):
+                    continue
                 if perf_counter() >= deadline:
                     return
                 state, prior = State(), None
@@ -322,7 +374,7 @@ def supply_seed(problem, deadline):
         return round(v['objective'], 10), v['cost'] if problem.objective_mode == 'min_pool' else v['pool']
 
     best, key, checked = None, None, 0
-    if 7 < problem.total <= 30 and (problem.free_assignment or len(sites) == 1):
+    if 7 < problem.order_count <= 30 and (problem.free_assignment or len(sites) == 1):
         anchor = dict.fromkeys((o.customer for o in orders), sites[0])
         fixed = problem.assigned(anchor)
         for state in bridge_candidates(sites[0]):
@@ -331,7 +383,7 @@ def supply_seed(problem, deadline):
             if value and value['result']['feasible'] and (key is None or score(value) < key):
                 best, key = (anchor, value['result']), score(value)
     for estimate, plan in plans():
-        if (best and problem.total <= 7 and problem.objective_mode == 'total_cost'
+        if (best and problem.order_count <= 7 and problem.objective_mode == 'total_cost'
                 and estimate[0] >= best[1]['audit']['transport_cost'] + box*best[1]['container_pool_size'] - 1e-8):
             break
         for mode in (0, 1, 2):

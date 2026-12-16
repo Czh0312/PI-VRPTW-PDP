@@ -16,7 +16,8 @@ def _via(problem, dist, o, satellite):
                 delivery_lb=delivery_lb, pickup_lb=pickup_lb, ready_lb=ready_lb,
                 clean_lb=ready_lb + ready_to_clean, e1_delivery_lb=release + issue_to_delivery,
                 e1_delivery_ub=o.delivery_window[1] - transfer_to_customer,
-                e1_pickup_ub=p.cycle_end - ready_to_clean,
+                e1_pickup_ub=min(p.cycle_end - ready_to_clean,
+                                 p.vehicle_deadline - p.e1_turnaround_time - ready_to_clean + p.cleaning_duration),
                 issue_to_delivery=issue_to_delivery, transfer_to_customer=transfer_to_customer,
                 pickup_to_ready=pickup_to_ready, ready_to_clean=ready_to_clean)
 
@@ -48,12 +49,12 @@ def physical_bounds(problem):
             problems.append(dict(code='INDIVIDUAL_CAPACITY_INFEASIBLE', order=o.id))
         issue_ub, clean_lb = bounds[o.id]['issue_ub'], bounds[o.id]['clean_lb']
         if issue_ub < clean_lb:
-            events.extend(((issue_ub, 1), (clean_lb, -1)))
+            events.extend(((issue_ub, o.count), (clean_lb, -o.count)))
     now = peak = 0
     for _, delta in sorted(events):
         now += delta
         peak = max(peak, now)
-    result = dict(orders=bounds, pool_lower_bound=max(1, peak), infeasibility=problems)
+    result = dict(orders=bounds, pool_lower_bound=max(peak, max(o.count for o in problem.orders)), infeasibility=problems)
     if problem.free_assignment:
         result['by_site'] = by_site
     return result

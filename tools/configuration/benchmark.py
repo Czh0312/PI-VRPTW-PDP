@@ -1,4 +1,5 @@
 """Load one case CSV, its scale configuration, and dataset rates."""
+from hashlib import sha256
 import re
 
 
@@ -45,8 +46,14 @@ def load_case(path):
     fleet = config['fleet']
     dataset = path.parent.parent
     economic_path = dataset_economic_path(dataset)
+    # A portable dataset can pin its default prices even outside the project.
+    # Check the intended file before the standalone-CSV fallback is considered.
     dataset_input = dataset.parent.resolve() == BENCHMARK_ROOT.parent or economic_path.is_file()
     version = dataset.name if dataset_input else 'benchmark27_v5'
+    if 'economic_sha256' in config:
+        if not economic_path.is_file() or sha256(economic_path.read_bytes()).hexdigest() != config['economic_sha256']:
+            raise ValueError(f'Missing or changed dataset rates: {economic_path}')
+        version = config.get('dataset_version', version)
     if not dataset_input:
         # Standalone CSVs can still use the benchmark rate profile.
         economic_path = BENCHMARK_ROOT / DATASET_ECONOMIC_FILENAME
@@ -59,6 +66,12 @@ def load_case(path):
     if not isinstance(overrides, dict) or set(overrides) - OPERATIONS.keys():
         raise ValueError(f'Invalid shared operations in {path.with_name("config.json")}')
     operations = {**OPERATIONS, **overrides}
+    no_batch = dict(operations, policy_version='no_batch_container_cycle_v1', repeat_interval_minutes=1440)
+    if 'vehicle_end' in config:
+        # Paper has no washing after vehicle return. M6 keeps its distinct
+        # clean-inventory deadline, even on a shortened common shift.
+        no_batch['vehicle_end'] = config['vehicle_end']
+        operations['cycle_end'] = config['vehicle_end']
     policy = dict(operations, policy_version='multi_batch_cutoff_v1',
                   container_pool_size=total, batches=[{'id': 'b1'}])
     return dict(
@@ -67,5 +80,5 @@ def load_case(path):
         order_assignment='nearest', data=str(path), orders=str(path), routing_config=fleet,
         benchmark_config=str(path.with_name('config.json')), economic_config=str(economic_path.resolve()),
         container_pool_size=total, operating_policy=policy,
-        no_batch_policy=dict(operations, policy_version='no_batch_container_cycle_v1', repeat_interval_minutes=1440),
+        no_batch_policy=no_batch,
     )

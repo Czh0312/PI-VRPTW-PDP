@@ -4,6 +4,7 @@ There are no batch fields in the physical problem. Legacy batch annotations
 may be read as source metadata, but never constrain M6 order assignments.
 """
 from copy import copy
+from typing import Optional
 from dataclasses import dataclass, asdict, replace
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import csv
@@ -37,6 +38,11 @@ class NoBatchPolicy:
     time_tick_seconds: int = 1
     policy_version: str = VERSION
     terminal_policy: str = 'all_clean_at_depot'
+    vehicle_end: Optional[int] = None
+
+    @property
+    def vehicle_deadline(self):
+        return self.cycle_end if self.vehicle_end is None else self.vehicle_end
 
     def ticks(self, minutes, rounding='ceil'):
         nonnegative(minutes, 'time')
@@ -70,7 +76,7 @@ class NoBatchPolicy:
                      ticks('e2_dispatch_prep_time', 1), ticks('e2_return_unload_time', 1),
                      ticks('depot_return_unload_time', 1), ticks('e1_turnaround_time'),
                      ticks('e2_turnaround_time', 1), integer(raw.get('e2_max_trips_per_vehicle', 12), 'e2 trips', 1),
-                     repeat, tick)
+                     repeat, tick, vehicle_end=ticks('vehicle_end', floor=True) if 'vehicle_end' in raw else None)
         if result.cycle_end <= result.cycle_start or result.repeat_interval < result.cycle_end-result.cycle_start:
             raise ValueError('Invalid operating window/repeat interval')
         if result.e1_load_time+result.cleaning_duration <= 0:
@@ -88,16 +94,21 @@ class NoBatchInstance:
     def __init__(self, network, orders, policy, options=None, *, no_work_window=False, economic_config=None):
         self.network, self.fleet = network, network.fleet
         p = NoBatchPolicy.from_config(policy, no_work_window=no_work_window)
-        self.orders = tuple(replace(o, batch='', allowed_batch_ids=None) for o in orders)
+        self.orders = tuple(replace(o, count=integer(o.count, 'container_count', 1), batch='',
+                                    allowed_batch_ids=None) for o in orders)
         if no_work_window:
             start, end = daily_cycle_bounds(self.orders, p.repeat_interval)
             p = replace(p, cycle_start=start, cycle_end=end)
+        if not p.cycle_start < p.vehicle_deadline <= p.cycle_end:
+            raise ValueError('Vehicle availability must end within the operating cycle')
         self.operating_policy = p
         self.no_work_window = no_work_window
         self.order_map = {o.id: o for o in self.orders}
         self.satellites = tuple(s.id for s in network.satellites)
         self.depot = network.depot.id
-        self.total = len(self.orders)
+        self.order_count = len(self.orders)
+        self.total = sum(o.count for o in self.orders)
+        self.multi_box = self.total != self.order_count
         self.options = dict(options or {})
         permitted = {'pool_max', 'objective', 'transport_budget', 'e1_distance_cost', 'e2_distance_cost',
                      'e1_max_trips_per_vehicle', 'free_assignment'}
@@ -121,14 +132,16 @@ class NoBatchInstance:
         self.cost_profile = JointCostProfile({**profile.config, **overrides}) if overrides else profile
         self.distance_cost = {layer: self.cost_profile.rates[f'{layer}_distance_cost_per_km']*scale
                               for layer in ('e1', 'e2')}
-        self.e1_max_trips = integer(self.options.get('e1_max_trips_per_vehicle', max(1, 2*self.total)), 'e1 trips', 1)
-        self.restricted_trip_domain = self.e1_max_trips < 2*self.total
+        self.e1_max_trips = integer(self.options.get('e1_max_trips_per_vehicle', max(1, 2*self.order_count)), 'e1 trips', 1)
+        self.restricted_trip_domain = self.e1_max_trips < 2*self.order_count
         if len(self.orders) != len(self.order_map) or not self.orders:
             raise ValueError('M6 requires nonempty orders with unique IDs')
+        f = self.fleet
         customers = {c.id for c in network.customers}
         for o in self.orders:
-            if o.count != 1:
-                raise ValueError('M6 v1 requires one container per order')
+            if (o.count*f.container_volume > min(f.e1_volume_cap, f.e2_volume_cap) + 1e-7
+                    or o.goods_weight + o.count*f.container_weight > min(f.e1_weight_cap, f.e2_weight_cap) + 1e-7):
+                raise ValueError(f'{o.id}: indivisible order exceeds vehicle capacity')
             if not o.id or o.satellite not in self.satellites or o.customer not in customers:
                 raise ValueError('Invalid order identity or input warehouse assignment')
             nonnegative(o.goods_weight, 'goods_weight')
@@ -164,9 +177,13 @@ class NoBatchInstance:
     def service(self, site):
         return self._service[site]
 
+    def boxes(self, order_ids):
+        return sum(self.order_map[oid].count for oid in order_ids)
+
     def task(self, oid, kind):
         o = self.order_map[oid]
-        return o, self.fleet.container_weight+(o.goods_weight if kind == 'd' else 0), self.fleet.container_volume
+        weight = o.count*self.fleet.container_weight + (o.goods_weight if kind == 'd' else 0)
+        return o, weight, o.count*self.fleet.container_volume
 
     def objective(self, transport, pool, period_cost):
         if self.objective_mode == 'min_pool':

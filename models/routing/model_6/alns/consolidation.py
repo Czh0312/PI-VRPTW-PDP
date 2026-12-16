@@ -45,7 +45,7 @@ def _project(problem, route, available, pickup_ready):
         now = start + o.service_time
         previous = o.customer
     end = now + problem.travel(previous, route.base) + p.e2_return_unload_time
-    if end + p.e2_turnaround_time > p.cycle_end:
+    if end + p.e2_turnaround_time > p.vehicle_deadline:
         return None
     return end, end - begin, starts
 
@@ -141,7 +141,13 @@ def _replenishment(problem, shortage):
             t = priority(o)
             return t, -counts[t, o.satellite], o.satellite
 
-        return [o.id for o in sorted(orders, key=key)[:shortage]]
+        selected, units = [], 0
+        for o in sorted(orders, key=key):
+            selected.append(o.id)
+            units += o.count
+            if units >= shortage:
+                break
+        return selected
 
     early = select(problem.orders, lambda o: max(
         o.pickup_window[0], o.delivery_window[0] + o.service_time + o.min_use_time))
@@ -149,6 +155,8 @@ def _replenishment(problem, shortage):
     late = select([o for o in problem.orders if o.id not in collected], lambda o: -o.delivery_window[1])
     # All these empties return together. One precedence edge is sufficient
     # to defer the second load until cleaning ends. The ledger prices the pool.
+    if not late or problem.boxes(late) < shortage or problem.boxes(late) > problem.pool_max:
+        return None
     return collected, set(late), (early[0], late[0])
 
 
@@ -164,7 +172,10 @@ def consolidated_states(problem):
     if problem.e1_max_trips * problem.fleet.e1_count < (4 if shortage else 2):
         return
     if shortage:
-        early, late, wait = _replenishment(problem, shortage)
+        supplement = _replenishment(problem, shortage)
+        if supplement is None:
+            return
+        early, late, wait = supplement
     p = problem.operating_policy
     by_site = defaultdict(list)
     for o in problem.orders:

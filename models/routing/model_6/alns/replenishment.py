@@ -23,6 +23,39 @@ def _loads(problem, split, dense_first, far_first):
                 -travel if far_first else travel, o.satellite, o.id)
 
     orders = sorted(problem.orders, key=priority)
+    if problem.multi_box:
+        # Only the clean inventory is divisible. Never truncate the next order
+        # to fill a truck or to exhaust a return credit.
+        if any(o.count > problem.pool_max for o in orders):
+            return
+        clean, pending, available = problem.pool_max, list(orders), []
+        while pending:
+            batch = []
+            while pending and pending[0].count <= clean:
+                order = pending.pop(0)
+                clean -= order.count
+                batch.append(order)
+            if batch:
+                yield 'd', batch
+                available.extend(batch)
+            if not pending:
+                break
+            available.sort(key=lambda o: (_ready(o), priority(o)))
+            returned = []
+            target = min(problem.pool_max, sum(o.count for o in pending))
+            while available and clean < target:
+                if (split and returned and clean >= pending[0].count
+                        and _ready(available[0]) - _ready(returned[-1]) > p.cleaning_duration + p.e1_load_time):
+                    break
+                order = available.pop(0)
+                returned.append(order)
+                clean += order.count
+            if not returned:
+                return
+            yield 'p', returned
+        if available:
+            yield 'p', available
+        return
     sent = problem.pool_max
     if sent <= 0:
         return
@@ -209,7 +242,7 @@ def replenishment_states(problem, deadline=None):
             loads = list(_loads(problem, split, dense, far))
             # The same selection can result from several gap and tie rules.
             key = tuple(tuple(o.id for o in group) for _, group in loads)
-            if key in seen or len(loads) > problem.e1_max_trips * problem.fleet.e1_count:
+            if not loads or key in seen or len(loads) > problem.e1_max_trips * problem.fleet.e1_count:
                 continue
             seen.add(key)
             for parallel in ((False, True) if problem.fleet.e1_count > 1 else (False,)):

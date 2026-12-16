@@ -33,7 +33,7 @@ def evaluate(problem, state):
             if layer == 'e1' and delivered:
                 ready = max(ready, max(problem.order_map[o].release_time or p.cycle_start for o in delivered))
             begin = node((rid,'load'), ready)
-            end = node((rid,'end'), hi=p.cycle_end-turn)
+            end = node((rid,'end'), hi=p.vehicle_deadline-turn)
             if layer=='e1' and any(k=='p' for _,k in r.actions):
                 upper[end] = min(upper[end],p.cycle_end-p.cleaning_duration)
             vehicles[layer,r.base,r.vehicle].append((begin,end,turn))
@@ -88,8 +88,8 @@ def evaluate(problem, state):
     for r,rid,begin,end,prep,visits in descriptors:
         ev=[]
         for key,site,kind,oids in visits:
-            ev.append(dict(site_id=site,kind=kind,order_ids=list(oids),quantity=len(oids),start=lower[key]) if r.layer=='e1' else
-                      dict(order_id=oids[0],kind=kind,start=lower[key]))
+            ev.append(dict(site_id=site,kind=kind,order_ids=list(oids),quantity=problem.boxes(oids),start=lower[key]) if r.layer=='e1' else
+                      dict(order_id=oids[0],kind=kind,quantity=problem.boxes(oids),start=lower[key]))
         trip=dict(trip_id=rid,vehicle_id=r.vehicle,loading_start=lower[begin],departure=lower[begin]+prep,
                   return_complete=lower[end],events=ev)
         if r.layer=='e2': trip['satellite_id']=r.base
@@ -106,7 +106,7 @@ def evaluate(problem, state):
     result['container_pool_size']=audit['minimum_pool_for_schedule']
     result['feasible']=audit['valid']
     return dict(result=result,pool=result['container_pool_size'],cost=audit['transport_cost'],
-                objective=audit['objective'],
+                objective=audit['objective'], counts={o.id:o.count for o in problem.orders},
                 issue={o.id:lower[task_nodes['e1',o.id,'d'][2]] for o in problem.orders},
                 issue_latest={o.id:latest[task_nodes['e1',o.id,'d'][2]] for o in problem.orders},
                 clean={o.id:lower[task_nodes['e1',o.id,'p'][3]]+p.cleaning_duration for o in problem.orders},
@@ -122,14 +122,15 @@ def _waiting_options(state, value, links, urgent):
     for oid in issue:
         loads[issue_trip[oid]].append(oid)
     peak = [t for t in sorted(set(issue.values()))
-            if sum(issue[oid] <= t < clean[oid] for oid in issue) == value['pool']]
+            if sum(value['counts'][oid] for oid in issue if issue[oid] <= t < clean[oid]) == value['pool']]
     existing = {(clean_trip[a], issue_trip[b]) for a, b in state.reuse}
     options = []
     for a, b in links:
         trip = issue_trip[b]
         if (clean_trip[a], trip) in existing or not issue[b] < clean[a] <= value['issue_latest'][b]:
             continue
-        affected = sum(t < clean[oid] for t in peak if issue[b] <= t < clean[a] for oid in loads[trip])
+        affected = sum(value['counts'][oid] for t in peak if issue[b] <= t < clean[a]
+                       for oid in loads[trip] if t < clean[oid])
         options.append((issue[b] not in urgent, -affected, clean[a] - issue[b], a, b))
     return sorted(options)
 
@@ -152,8 +153,11 @@ def _wash_links(state):
 
 def _uncovered_loads(value, cap):
     """After the initial stock, the i-th issue needs the i-th clean return."""
-    issues = sorted(value['issue'].values())[cap:]
-    releases = sorted(value['clean'].values())
+    def by_box(times):
+        counts = value.get('counts', {})
+        return sorted(t for oid, t in times.items() for _ in range(counts.get(oid, 1)))
+    issues = by_box(value['issue'])[cap:]
+    releases = by_box(value['clean'])
     return [load for load, clean in zip(issues, releases) if load < clean]
 
 

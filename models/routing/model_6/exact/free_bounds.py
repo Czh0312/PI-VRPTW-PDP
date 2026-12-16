@@ -23,12 +23,12 @@ def _pool_floor(problem, physical):
     back = min(o.service_time + o.min_use_time + rows[o.id]['pickup_to_ready']
                + rows[o.id]['ready_to_clean'] for o in problem.orders)
     ahead = min(b['issue_to_delivery'] + b['transfer_to_customer'] for b in rows.values())
-    windows = [o.delivery_window for o in problem.orders]
+    windows = [(*o.delivery_window, o.count) for o in problem.orders]
     need = physical['pool_lower_bound']
-    for a in {x for x, _ in windows}:
-        for b in {x for _, x in windows if x >= a}:
+    for a in {x for x, _, _ in windows}:
+        for b in {x for _, x, _ in windows if x >= a}:
             per_box = 1 + (b-a) // (back+ahead)
-            need = max(need, ceil(sum(lo >= a and hi <= b for lo, hi in windows) / per_box))
+            need = max(need, ceil(sum(q for lo, hi, q in windows if lo >= a and hi <= b) / per_box))
     return need
 
 
@@ -71,13 +71,12 @@ def site_floors(problem, physical, budget=lambda: None):
     pickups. Neither relaxation requires an input assignment or a route seed.
     """
     sites = problem.satellites
-    n = problem.total
+    n = problem.order_count
     if not problem.free_assignment or len(sites) > 10 or n > 100:
         return None
     budget()
     d = _closure(problem)
     depot = problem.depot
-    customers = tuple(o.customer for o in problem.orders)
     k1, k2 = (problem.distance_cost[layer] for layer in ('e1', 'e2'))
     box = problem.cost_profile.rates['container_pool_cost_per_period']
     min_pool = _pool_floor(problem, physical)
@@ -86,11 +85,21 @@ def site_floors(problem, physical, budget=lambda: None):
     if f.container_volume > 0:
         max_drop = min(max_drop, floor((f.e2_volume_cap + 1e-6) / f.container_volume))
     max_drop = max(1, max_drop)
+    # A pair can share an outbound trip only if the *whole* orders fit.
+    # Replacing an impossible edge with the cost of two singletons is
+    # still a relaxation of any feasible partition into pairs and singles.
+    def pair_floor(s, i, j):
+        a, b = problem.orders[i], problem.orders[j]
+        x, y = a.customer, b.customer
+        boxes = a.count + b.count
+        if (i == j or boxes > problem.pool_max or boxes*f.container_volume > f.e2_volume_cap + 1e-7
+                or a.goods_weight + b.goods_weight + boxes*f.container_weight > f.e2_weight_cap + 1e-7):
+            return (d[s][x]+d[x][s]+d[s][y]+d[y][s]) / 2
+        return min(d[s][x]+d[x][y]+d[y][s], d[s][y]+d[y][x]+d[x][s]) / 2
+
     costs = []
     for s in sites:
-        costs.append([[d[s][x] + d[x][s] if i == j else
-                       min(d[s][x]+d[x][y]+d[y][s], d[s][y]+d[y][x]+d[x][s]) / 2
-                       for j, y in enumerate(customers)] for i, x in enumerate(customers)])
+        costs.append([[pair_floor(s, i, j) for j in range(n)] for i in range(n)])
 
     @lru_cache(None)
     def tour(start, remaining):
@@ -122,7 +131,7 @@ def site_floors(problem, physical, budget=lambda: None):
         records.append((mask, _safe(truck), _safe(van), _safe(transport), _safe(transport + box*min_pool)))
     # Tighten the cheapest one-site alternative. All other subsets keep
     # their own valid bound even if the special cover is inapplicable.
-    if max_drop == 2 and n <= 7:
+    if max_drop == 2 and n <= 7 and not problem.multi_box and problem.operating_policy.vehicle_end is None:
         from .van_cover import joint_van_floor
         idx = min(range(len(records)), key=lambda i: records[i][4])
         mask, truck, van, transport, joint = records[idx]

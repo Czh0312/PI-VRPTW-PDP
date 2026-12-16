@@ -209,7 +209,7 @@ def _construct(problem, plan, fraction, deadline, cache):
 
 def window_seeds(problem, deadline):
     """Yield topologies to the regular M6 evaluator within the construction budget."""
-    if problem.objective_mode != 'total_cost' or problem.total < 10 or perf_counter() >= deadline:
+    if problem.objective_mode != 'total_cost' or problem.order_count < 10 or perf_counter() >= deadline:
         return
     groups = _components(problem.orders)
     site_count = len({o.satellite for o in problem.orders})
@@ -220,7 +220,7 @@ def window_seeds(problem, deadline):
     now = perf_counter()
     planning_limit = now + .35 * (deadline - now)
     for partition in _partitions(groups):
-        peak = max(map(len, partition))
+        peak = max(sum(o.count for o in group) for group in partition)
         if peak > problem.pool_max:
             continue
         # At five sites the split layouts can consume the planning budget

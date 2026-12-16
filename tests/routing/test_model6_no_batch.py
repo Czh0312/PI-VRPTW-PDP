@@ -252,10 +252,12 @@ assert r['model_module']=='models.routing.model_6.alns'
     assert run.returncode==0,run.stderr
 
 
-def test_validate_unit_count_and_trip_domain():
+def test_validate_positive_count_and_trip_domain():
     p=tiny()
-    with pytest.raises(ValueError,match='one container'):
-        NoBatchInstance(p.network,[replace(p.orders[0],count=2)],p.operating_policy)
+    with pytest.raises(ValueError,match='container_count'):
+        NoBatchInstance(p.network,[replace(p.orders[0],count=0)],p.operating_policy)
+    double = NoBatchInstance(p.network,[replace(p.orders[0],count=2)],p.operating_policy)
+    assert double.total == 2 and double.order_count == 1
     assert p.with_options(e1_max_trips_per_vehicle=1).restricted_trip_domain
 
 

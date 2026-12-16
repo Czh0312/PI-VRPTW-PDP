@@ -77,6 +77,12 @@ def _audit(problem, result, errors, fail, repeat):
     tasks = {layer: {} for layer in ('e1', 'e2')}
     trip_ids, distances, working = set(), dict(e1=0., e2=0.), dict(e1=0, e2=0)
     issues, clean_returns = [], []
+
+    # Recompute both loads and ledger transfers directly from order data.
+    # A missing box in the solver's capacity evaluator must be detectable here.
+    def quantity(ids):
+        return sum(problem.order_map[i].count for i in ids)
+
     trip_counts = Counter()
     collections = defaultdict(list)
     def transfer(time, source, destination, quantity, label):
@@ -109,12 +115,13 @@ def _audit(problem, result, errors, fail, repeat):
             if begin < p.cycle_start or depart < begin+prep:
                 fail('LOADING_TIME', trip=rid)
             turn = p.e1_turnaround_time if layer == 'e1' else p.e2_turnaround_time
-            if end+turn > p.cycle_end:
+            if end+turn > p.vehicle_deadline:
                 fail('VEHICLE_NOT_READY_AT_END', trip=rid)
             vehicles[key].append((begin, end+turn, rid))
             working[layer] += end-begin
-            load_w = sum(problem.task(oid, 'd')[1] for oid in deliveries)
-            load_v = len(deliveries)*f.container_volume
+            issued = quantity(deliveries)
+            load_w = sum(problem.order_map[i].goods_weight for i in deliveries) + issued*f.container_weight
+            load_v = issued*f.container_volume
             cap_w = f.e1_weight_cap if layer == 'e1' else f.e2_weight_cap
             cap_v = f.e1_volume_cap if layer == 'e1' else f.e2_volume_cap
             def capacity():
@@ -122,16 +129,20 @@ def _audit(problem, result, errors, fail, repeat):
                     fail('CAPACITY', trip=rid, weight=load_w, volume=load_v)
             capacity()
             if layer == 'e1':
-                issues.append((begin, len(deliveries), rid))
-                transfer(begin, 'clean', 'e1_full', len(deliveries), rid)
+                issues.append((begin, issued, rid))
+                transfer(begin, 'clean', 'e1_full', issued, rid)
             else:
-                transfer(begin, 'sat_full:'+base, 'e2_full', len(deliveries), rid)
+                transfer(begin, 'sat_full:'+base, 'e2_full', issued, rid)
             previous, current, picked = base, depart, []
             for ev in visits:
                 kind, start = ev['kind'], tick(ev['start'])
                 if kind not in ('d', 'p'):
                     raise ValueError('Unknown event kind')
                 oids = ev['order_ids'] if layer == 'e1' else [ev['order_id']]
+                boxes = quantity(oids)
+                claimed_quantity = ev.get('quantity', boxes)
+                if type(claimed_quantity) is not int or claimed_quantity != boxes:
+                    fail('QUANTITY_MISMATCH', trip=rid)
                 if not oids or len(oids) != len(set(oids)):
                     fail('EVENT_COVERAGE', trip=rid)
                 if layer == 'e1':
@@ -141,8 +152,6 @@ def _audit(problem, result, errors, fail, repeat):
                         fail('E1_PHASE_VIOLATION', trip=rid, site=site)
                     if kind == 'p':
                         collections[site].append((start, rid, tuple(oids)))
-                    if ev.get('quantity', len(oids)) != len(oids):
-                        fail('QUANTITY_MISMATCH', trip=rid)
                 else:
                     o = problem.order_map[oids[0]]
                     site, duration = o.customer, o.service_time
@@ -154,7 +163,9 @@ def _audit(problem, result, errors, fail, repeat):
                     fail('TRAVEL_TIME', trip=rid, site=site, earliest=arrival, actual=start)
                 distances[layer] += problem.distance(previous, site)
                 for oid in oids:
-                    o, w, volume = problem.task(oid, kind)
+                    o = problem.order_map[oid]
+                    w = o.count*f.container_weight + (o.goods_weight if kind == 'd' else 0)
+                    volume = o.count*f.container_volume
                     if o.satellite != (site if layer == 'e1' else base):
                         fail('WRONG_SATELLITE', order=oid)
                     if (oid, kind) in tasks[layer]:
@@ -168,27 +179,28 @@ def _audit(problem, result, errors, fail, repeat):
                 capacity()
                 if layer == 'e1':
                     if kind == 'd':
-                        transfer(start+duration, 'e1_full', 'sat_full:'+site, len(oids), rid)
+                        transfer(start+duration, 'e1_full', 'sat_full:'+site, boxes, rid)
                     else:
-                        transfer(start, 'sat_empty:'+site, 'e1_empty', len(oids), rid)
+                        transfer(start, 'sat_empty:'+site, 'e1_empty', boxes, rid)
                 elif kind == 'd':
-                    transfer(start+duration, 'e2_full', 'customer', 1, oids[0])
+                    transfer(start+duration, 'e2_full', 'customer', boxes, oids[0])
                 else:
-                    transfer(start+duration, 'customer', 'e2_empty', 1, oids[0])
+                    transfer(start+duration, 'customer', 'e2_empty', boxes, oids[0])
                 current, previous = start+duration, site
             unload = p.depot_return_unload_time if layer == 'e1' else p.e2_return_unload_time
             if end < current+problem.travel(previous, base)+unload:
                 fail('RETURN_BEFORE_UNLOADED', trip=rid)
             distances[layer] += problem.distance(previous, base)
+            returned = quantity(picked)
             if layer == 'e1':
                 ready = end+p.cleaning_duration
-                transfer(end, 'e1_empty', 'dirty', len(picked), rid)
-                transfer(ready, 'dirty', 'clean', len(picked), rid)
-                clean_returns.append((ready, len(picked), rid))
+                transfer(end, 'e1_empty', 'dirty', returned, rid)
+                transfer(ready, 'dirty', 'clean', returned, rid)
+                clean_returns.append((ready, returned, rid))
                 if picked and ready > p.cycle_end:
                     fail('TERMINAL_DIRTY', trip=rid, clean_ready=ready)
             else:
-                transfer(end, 'e2_empty', 'sat_empty:'+base, len(picked), rid)
+                transfer(end, 'e2_empty', 'sat_empty:'+base, returned, rid)
     for key, trips in vehicles.items():
         trips.sort()
         for a, b in zip(trips, trips[1:]):
@@ -197,7 +209,7 @@ def _audit(problem, result, errors, fail, repeat):
         cap = problem.e1_max_trips if key[0] == 'e1' else p.e2_max_trips_per_vehicle
         if len(trips) > cap:
             fail('TRIP_LIMIT', vehicle=key)
-    if len(result['e1_trips']) > 2*problem.total:
+    if len(result['e1_trips']) > 2*problem.order_count:
         fail('EMPTY_OR_DUPLICATE_E1_TRIPS')
     for o in problem.orders:
         if any((o.id, k) not in tasks[l] for l in tasks for k in ('d', 'p')):

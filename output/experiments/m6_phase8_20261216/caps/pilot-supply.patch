@@ -1,0 +1,61 @@
+--- a/models/routing/model_6/alns/supply.py
++++ b/models/routing/model_6/alns/supply.py
+@@ -63,15 +63,7 @@ def supply_seed(problem, deadline):
+     """Compare release-aware construction and legacy supply under one deadline."""
+     from .release import release_seed
+     start = perf_counter()
+-    # Leave time for stitching adjacent bands together when a single truck
+-    # can cover them after the later release. Split loads remain essential
+-    # when a whole time band already exceeds truck capacity.
+-    f = problem.fleet
+-    constrained = (problem.total*f.container_volume > f.e1_volume_cap+1e-7
+-                   or problem.total*f.container_weight+sum(o.goods_weight for o in problem.orders)
+-                   > f.e1_weight_cap+1e-7)
+-    share = .55 if constrained else .32
+-    proposal, count = release_seed(problem, start + share*(deadline-start))
++    proposal, count = release_seed(problem, start + .55*(deadline-start))
+     old, checked = _supply_seed(problem, deadline)
+     if proposal is None or old is None:
+         return proposal or old, count + checked
+@@ -94,10 +86,6 @@ def _supply_seed(problem, deadline):
+     dist, depot = problem.distance, problem.depot
+     orders = problem.orders
+     items = tuple(range(len(orders)))
+-    # Avoid exhausting the seed budget ranking layouts without constructing
+-    # any. This applies to the initial heuristic only, not the search domain.
+-    now = perf_counter()
+-    ranking_stop = now + .48*(deadline-now) if len(items) >= 32 else deadline
+     # A locked-policy comparison may use the same route construction.
+     # Never propose a different customer mapping for a fixed problem.
+     allowed = problem.satellites if problem.free_assignment else {o.satellite for o in orders}
+@@ -176,12 +164,9 @@ def _supply_seed(problem, deadline):
+         if not problem.free_assignment:
+             return [fixed_layout(group)]
+         plans = {}
+-        max_sites = min(len(group), len(sites))
+-        if len(items) >= 32:
+-            max_sites = min(max_sites, 3)
+-        for count in range(1, max_sites+1):
++        for count in range(1, min(len(group), len(sites))+1):
+             for selected in combinations(sites, count):
+-                if perf_counter() >= ranking_stop:
++                if perf_counter() >= deadline:
+                     break
+                 blocks = defaultdict(list)
+                 for i in group:
+@@ -301,14 +286,7 @@ def _supply_seed(problem, deadline):
+             groups = defaultdict(list)
+             for i in items:
+                 groups[sum(orders[i].delivery_window[0] >= cut for cut in cuts)].append(i)
+-            # This constructor sends one truck per band. Discard only that
+-            # topology when no truck can carry it or a release is too late.
+-            if any(demand(g) > problem.pool_max
+-                   or demand(g)*f.container_volume > f.e1_volume_cap+1e-7
+-                   or sum(orders[i].goods_weight for i in g)+demand(g)*f.container_weight > f.e1_weight_cap+1e-7
+-                   or max(orders[i].release_time or p.cycle_start for i in g)+p.e1_load_time
+-                   > min(orders[i].delivery_window[1] for i in g)
+-                   for g in groups.values()):
++            if max(map(demand, groups.values())) > problem.pool_max:
+                 continue
+             choices = [alternatives(tuple(groups[k]))[:4 if len(cuts) == 2 else 10] for k in sorted(groups)]
+             candidates.extend(product(*choices))

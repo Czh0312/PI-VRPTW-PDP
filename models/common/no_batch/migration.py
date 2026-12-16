@@ -23,7 +23,7 @@ def migrate_cycle_result(source, result, *, options=None):
     p=fixed.operating_policy
     if p.time_tick_subdivision!=1:
         raise ValueError('Source uses subsecond ticks; explicit clock conversion is required')
-    names={x.name for x in fields(NoBatchPolicy)}-{'repeat_interval','policy_version','terminal_policy'}
+    names={x.name for x in fields(NoBatchPolicy)}-{'repeat_interval','policy_version','terminal_policy','vehicle_end'}
     policy=NoBatchPolicy(**{name:getattr(p,name) for name in names},
                          repeat_interval=p.repeat_interval or 1440*60//p.time_tick_seconds)
     profile = getattr(source, 'cost_profile', None)
@@ -58,7 +58,9 @@ def migrate_cycle_result(source, result, *, options=None):
     pickups=sorted((e['start'],t['trip_id'],j,e) for t in new['e1_trips'] for j,e in enumerate(t['events']) if e['kind']=='p')
     for start,_,_,event in pickups:
         available=[oid for when,oid,s in sorted(empty) if when<=start and s==event['site_id'] and oid not in collected]
-        event['order_ids']=available[:event['quantity']]
+        event['order_ids'] = available
+        if problem.boxes(available) != event['quantity']:
+            raise ValueError('M6 migration requires a complete, indivisible pickup at this site')
         collected.update(event['order_ids'])
     checked=audit_solution(problem,new)
     if not checked['valid']:

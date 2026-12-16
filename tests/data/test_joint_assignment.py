@@ -27,7 +27,8 @@ def test_no_reissue_ledger_holds_cleaned_returns_until_close():
     def trip(t, ids):
         return dict(loading_start=t, return_complete=t+10000,
                     events=[dict(kind=kind, order_ids=ids) for kind in ('d', 'p')])
-    trips = [trip(25200, ['a', 'b']), trip(41000, ['c'])]
+    a, b, c = (o.id for o in p.orders)
+    trips = [trip(25200, [a, b]), trip(41000, [c])]
     ledger = no_reissue_ledger(p, dict(e1_trips=trips))
     assert [(row['unused'], row['held']) for row in ledger] == [(1, 0), (1, 2), (0, 2), (0, 3)]
     with pytest.raises(ValueError):

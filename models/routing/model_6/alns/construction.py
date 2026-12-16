@@ -27,7 +27,7 @@ def local_windows_ok(problem,route):
         t=max(t+problem.travel(site,o.customer),lo)
         if t>hi: return False
         t+=o.service_time;site=o.customer
-    return t+problem.travel(site,route.base)+p.e2_return_unload_time<=p.cycle_end
+    return t+problem.travel(site,route.base)+p.e2_return_unload_time<=p.vehicle_deadline
 
 
 def _paired_trip_end(problem, route, ready):
@@ -48,7 +48,7 @@ def _paired_trip_end(problem, route, ready):
             pickup_ready[oid] = t + order.min_use_time
         site = order.customer
     end = t + problem.travel(site, route.base) + p.e2_return_unload_time
-    return end if end + p.e2_turnaround_time <= p.cycle_end else None
+    return end if end + p.e2_turnaround_time <= p.vehicle_deadline else None
 
 
 def _pack_customer_trips(problem, satellite, orders, ready, deadline, span=None, *, return_by=None):
@@ -136,7 +136,8 @@ def _coordinated_state(problem, boundaries, combine, deadline, *, split_site=Non
         end = (pickup + problem.service(satellite) + problem.travel(satellite, problem.depot)
                + p.depot_return_unload_time)
         route = Route('e1', problem.depot, 0, actions)
-        if end + max(p.cleaning_duration, p.e1_turnaround_time) > p.cycle_end or not capacity_ok(problem, route):
+        if (end + p.cleaning_duration > p.cycle_end or end + p.e1_turnaround_time > p.vehicle_deadline
+                or not capacity_ok(problem, route)):
             return False
         book(route, truck, end, p.e1_turnaround_time)
         return True
@@ -184,12 +185,13 @@ def _coordinated_state(problem, boundaries, combine, deadline, *, split_site=Non
                 end = supply + back
                 if empty:
                     end = max(returned, supply + problem.travel(satellite, satellite)) + problem.service(satellite) + back
-                if end + max(p.cleaning_duration if empty else 0, p.e1_turnaround_time) > p.cycle_end:
+                if (end + (p.cleaning_duration if empty else 0) > p.cycle_end
+                        or end + p.e1_turnaround_time > p.vehicle_deadline):
                     return None
             else:
                 end = supply + back
                 pending_returns.append((returned, satellite, empty))
-                if end + p.e1_turnaround_time > p.cycle_end:
+                if end + p.e1_turnaround_time > p.vehicle_deadline:
                     return None
             book(Route('e1', problem.depot, 0, actions), truck, end, p.e1_turnaround_time)
         for returned, satellite, empty in sorted(pending_returns):
@@ -286,8 +288,8 @@ def lean_initial_states(problem, deadline):
         issue = o.delivery_window[1] - out
         clean = max(o.pickup_window[0], o.delivery_window[0] + o.service_time + o.min_use_time) + back
         if issue < clean:
-            events.extend(((issue, 1), (clean, -1)))
-    needed, stock = 0, 1
+            events.extend(((issue, o.count), (clean, -o.count)))
+    needed, stock = 0, max(o.count for o in problem.orders)
     for _, delta in sorted(events):
         needed += delta
         stock = max(stock, needed)

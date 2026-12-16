@@ -126,7 +126,7 @@ def destroy(problem,state,value,name,rng):
         ids.sort(key=lambda oid:(problem.order_map[oid].satellite!=anchor.satellite,
                                  abs(problem.order_map[oid].delivery_window[0]-anchor.delivery_window[0])))
     elif name=='peak_orders' and value:
-        t=max(value['issue'].values(),key=lambda t:sum(value['issue'][a]<=t<value['clean'][a] for a in ids))
+        t=max(value['issue'].values(),key=lambda t:sum(problem.order_map[a].count for a in ids if value['issue'][a]<=t<value['clean'][a]))
         ids.sort(key=lambda a:(not(value['issue'][a]<=t<value['clean'][a]),-value['issue'][a]))
     elif name=='route_orders':
         routes=state.routes[rng.choice(('e1','e2'))]
@@ -187,7 +187,7 @@ class _InsertionRoute:
         actions = self.route.actions
         times = [(o.delivery_window if k == 'd' else o.pickup_window, o.service_time)
                  for oid, k in actions for o in (problem.order_map[oid],)]
-        self.latest = [p.cycle_end - p.e2_return_unload_time] * (len(actions) + 1)
+        self.latest = [p.vehicle_deadline - p.e2_return_unload_time] * (len(actions) + 1)
         for j in range(len(actions) - 1, -1, -1):
             (lower, upper), service = times[j]
             tail = self.latest[j + 1]

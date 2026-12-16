@@ -13,6 +13,7 @@ from models.routing.model_6.alns.evaluator import evaluate
 from models.routing.model_6.alns.neighborhoods import (
     FOCUSED, compact_fleet, destroy, insertion_options, local_exchange, paired_swap, truck_blocks,
 )
+from models.routing.model_6.alns.replenishment import replenishment_states
 from models.routing.model_6.alns.state import groups
 from tests.routing.test_model6_no_batch import tiny
 from tools.configuration.loader import load_routing_case
@@ -64,12 +65,22 @@ def test_compact_seed_is_optional_under_capacity_pool_and_trip_limits():
 def test_replenishment_covers_shortfall_after_washing_before_search():
     p = jakarta('large/CS4_050').with_options(pool_max=36)
     assert not list(consolidated_states(p.with_options(pool_max=24)))
-    result = solve_alns(p, max_time=5, max_iterations=0, seed=97)
-    assert result['feasible'] and result['audit']['periodic_replay']['valid']
-    assert result['container_pool_size'] == 36
-    first, early, late, final = result['e1_trips']
+    # Verify the original four-trip construction itself. Other cold-start
+    # topologies can beat it on cost while using more physical trips.
+    reference = min((v for s in replenishment_states(p)
+                     if (v := evaluate(p, s)) and v['result']['feasible']),
+                    key=lambda v: v['objective'])
+    assert reference['pool'] == 36
+    first, early, late, final = reference['result']['e1_trips']
     assert [sum(e['quantity'] for e in t['events']) for t in (first, early, late, final)] == [36, 14, 14, 36]
     assert late['loading_start'] >= early['return_complete'] + p.operating_policy.cleaning_duration
+    assert reference['result']['audit']['periodic_replay']['valid']
+
+    result = solve_alns(p, max_time=5, max_iterations=0, seed=97)
+    assert result['feasible'] and result['audit']['periodic_replay']['valid']
+    assert result['info']['iterations'] == 0
+    assert result['info']['objective'] <= reference['objective'] + 1e-6
+    assert result['container_pool_size'] <= 36
     assert result['audit']['container_balance'] == dict(issued=50, returned_to_depot=50)
 
 

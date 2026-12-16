@@ -100,6 +100,7 @@ def _solve_fixed(problem, max_time, max_iterations, seed, initial_result):
     failed_seeds = []
     seed_candidates = []
     lean_seed_count = 0
+    release_count = 0
     wave_count = wave_feasible = 0
     wave_best = None
 
@@ -110,8 +111,14 @@ def _solve_fixed(problem, max_time, max_iterations, seed, initial_result):
             yield state
 
     def proposals():
+        nonlocal release_count
         for seed in seeds:
             yield seed, False
+        if not seeds:
+            from .release import release_states
+            for seed in release_states(problem, min(construction_limit, begun + max_time*.085)):
+                release_count += 1
+                yield seed, False
         limit = min(construction_limit, begun + min(1.2, max_time * .12))
         for seed in window_seeds(problem, limit):
             yield seed, True
@@ -219,7 +226,7 @@ def _solve_fixed(problem, max_time, max_iterations, seed, initial_result):
                 evaluations=evaluations, accepted=accepted, operator_weights=weights.weights,
                 operator_attempts=weights.attempts, operator_improvements=weights.improvements,
                 initial_objective=initial_objective, initial_e1_trips=initial_e1_trips,
-                lean_seed_count=lean_seed_count,
+                lean_seed_count=lean_seed_count, release_seed_count=release_count,
                 wave_seed_count=wave_count, wave_seed_feasible=wave_feasible, wave_seed_best=wave_best,
                 incumbent_history=history, objective_mode=problem.objective_mode,
                 pool_max=problem.pool_max, free_assignment=False, proven_optimal=False, proven_infeasible=False,

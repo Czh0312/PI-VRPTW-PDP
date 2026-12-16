@@ -73,10 +73,10 @@ def no_reissue_ledger(p, result):
     for trip in result['e1_trips']:
         for stop in trip['events']:
             if stop['kind'] == 'd':
-                events[trip['loading_start'], 'issue'] += len(stop['order_ids'])
+                events[trip['loading_start'], 'issue'] += p.boxes(stop['order_ids'])
             else:
                 ready = trip['return_complete'] + p.operating_policy.cleaning_duration
-                events[ready, 'washed'] += len(stop['order_ids'])
+                events[ready, 'washed'] += p.boxes(stop['order_ids'])
     unused, held, ledger = p.total, 0, []
     for (tick, kind), q in sorted(events.items()):
         if kind == 'issue':
