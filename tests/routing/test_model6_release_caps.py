@@ -78,7 +78,7 @@ def test_constrained_fifty_order_seed_survives_actual_replay(scenario, pct):
         assert any(t <= max(v['issue'].values()) for t in v['clean'].values())
 
 
-def test_overloaded_site_splits_only_outbound_and_never_splits_one_order():
+def test_overloaded_site_allows_multiple_pickups_without_splitting_orders():
     p = problem('stress')
     p = p.assigned(dict.fromkeys(input_assignment(p), p.satellites[0]))
     tours = _trucks(p, p.orders, 'd', 4)
@@ -88,7 +88,11 @@ def test_overloaded_site_splits_only_outbound_and_never_splits_one_order():
         block = [o for orders in truck.values() for o in orders]
         assert sum(o.count for o in block) <= 32
         assert sum(o.goods_weight+o.count for o in block) <= 100
-    assert not _trucks(p, p.orders, 'p', 4)
+    assert not _trucks(p.with_options(partial_collection=False), p.orders, 'p', 4)
+    pickups = _trucks(p.with_options(partial_collection=True), p.orders, 'p', 4)
+    assert len(pickups) >= 2
+    assert sorted(o.id for t in pickups for g in t.values() for o in g) == sorted(p.order_map)
+    assert all(0 < sum(o.count for g in t.values() for o in g) <= 32 for t in pickups)
     assert not _batches(p.with_options(pool_max=1), True)
 
 

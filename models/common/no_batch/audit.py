@@ -225,21 +225,25 @@ def _audit(problem, result, errors, fail, repeat):
             fail('MIN_USE_TIME', order=o.id)
         if d['start'] < c['end']:
             fail('EMPTY_NOT_READY_FOR_LOADING', order=o.id)
-    # On an E1 visit the whole ready stock at this site must leave together.
-    # Return times include van unloading, including a completion at this tick.
+    # Reserve individual orders as each truck starts loading. A van finishing
+    # at the same tick is eligible. Unselected orders stay at this site.
     available = defaultdict(list)
     for (oid, kind), task in tasks['e2'].items():
         if kind == 'p':
             available[problem.order_map[oid].satellite].append((task['end'], oid))
     for site, pickups in collections.items():
         pending = sorted(available[site], reverse=True)
+        ready_ids = set()
         for start, rid, ids in sorted(pickups, key=lambda t: t[0]):
-            ready_ids = set()
             while pending and pending[-1][0] <= start:
                 ready_ids.add(pending.pop()[1])
-            if ready_ids != set(ids):
+            if not ready_ids.issuperset(ids):
+                fail('E1_UNAVAILABLE_COLLECTION', trip=rid, site=site, start=start,
+                     unavailable=sorted(set(ids)-ready_ids))
+            if not problem.partial_collection and ready_ids != set(ids):
                 fail('E1_INCOMPLETE_COLLECTION', trip=rid, site=site, start=start,
                      expected=sorted(ready_ids), actual=sorted(ids))
+            ready_ids.difference_update(ids)
     deltas = defaultdict(lambda: [0, 0])
     for t, n, _ in issues:
         deltas[t][1] += n

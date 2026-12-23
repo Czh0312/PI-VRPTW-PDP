@@ -204,8 +204,10 @@ def _build(problem, loads, reverse, parallel, deadline):
     for vehicles in local.values():
         for slots in vehicles:
             state.routes['e2'].extend(route for _, _, route in slots)
-    # A van inserted into an earlier free slot can now be ready for a
-    # preceding collection. Send its whole return on the first eligible truck.
+    # Partial pickup retains the original split between replenishment trips.
+    # Only the legacy rule must move an early return to the preceding truck.
+    if problem.partial_collection:
+        return state
     # Preserve stop order. The normal evaluation rebuilds clocks and capacity.
     for site, visits in sweeps.items():
         if len(visits) < 2:

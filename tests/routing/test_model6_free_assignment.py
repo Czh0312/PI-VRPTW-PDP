@@ -101,8 +101,9 @@ def test_one_customer_cannot_split_its_two_orders_across_warehouses():
 
 
 @pytest.mark.parametrize('second', ['S', 'T'])
-def test_simultaneous_collection_is_local_but_two_trucks_share_the_pool(second):
-    p = two_sites(simultaneous=True)
+@pytest.mark.parametrize('partial', [False, True])
+def test_simultaneous_collection_is_local_but_two_trucks_share_the_pool(second,partial):
+    p = two_sites(simultaneous=True).with_options(partial_collection=partial)
     m, ctx = build_model(p)
     for i, (oid, site) in enumerate([('a', 'S'), ('b', second)]):
         trip = ctx['routes']['e1'][i]
@@ -111,7 +112,7 @@ def test_simultaneous_collection_is_local_but_two_trucks_share_the_pool(second):
             m.eq(trip['assignments'][oid, kind, site], 1)
         m.eq(ctx['times']['e1'][oid, 'p'], 25)
     raw = m.solve('gurobi', 5)
-    if second == 'S':
+    if second == 'S' and not partial:
         assert raw['status'] == 'INFEASIBLE'
         return
     assert raw['status'] == 'OPTIMAL'

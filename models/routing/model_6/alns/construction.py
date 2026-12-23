@@ -303,7 +303,38 @@ def lean_initial_states(problem, deadline):
     yield from replenishment_states(proposal, deadline)
 
 
+def _shared_van_returns(problem, deadline):
+    """Allow a van to collect orders from multiple inbound truckloads."""
+    f, p = problem.fleet, problem.operating_policy
+    if (not problem.partial_collection or problem.pool_max < problem.total
+            or (f.e1_volume_cap >= f.e2_volume_cap and f.e1_weight_cap >= f.e2_weight_cap)):
+        return
+    loads = _delivery_groups(problem, (), None)[0]
+    sites = defaultdict(list)
+    for site, orders in loads:
+        sites[site].extend(orders)
+    if len(sites) == len(loads):
+        return
+    state = State()
+    for site, orders in sites.items():
+        tours = _pack_customer_trips(problem, site, orders, p.cycle_start, deadline)
+        if not tours or len(tours) > f.e2_per_sat_count*p.e2_max_trips_per_vehicle:
+            return
+        for i, tour in enumerate(tours):
+            tour.vehicle = i % f.e2_per_sat_count
+            state.routes['e2'].append(tour)
+    # Each outbound load also fits on the return after the goods are removed.
+    # The event scheduler enforces all supply and unloading dependencies.
+    trucks = state.routes['e1']
+    for kind in ('d', 'p'):
+        for _, orders in loads:
+            trucks.append(Route('e1', problem.depot, len(trucks) % f.e1_count,
+                                [(o.id, kind) for o in orders]))
+    yield state
+
+
 def initial_states(problem, deadline=None):
+    yield from _shared_van_returns(problem, deadline)
     yield from consolidated_states(problem)
     yield from replenishment_states(problem, deadline)
     if deadline is None or time.perf_counter() < deadline:

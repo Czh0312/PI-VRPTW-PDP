@@ -155,6 +155,11 @@ def main(argv=None):
                              help='次日首单释放前恢复初始状态')
     work_window.add_argument('--fixed-work-window', dest='no_work_window', action='store_false', default=None,
                              help='复现配置中的固定作业窗口')
+    collection = parser.add_mutually_exclusive_group()
+    collection.add_argument('--partial-collection', action='store_true', default=None,
+                            help='允许同仓已卸回的空箱按整单分次取走（默认）')
+    collection.add_argument('--full-collection', dest='partial_collection', action='store_false', default=None,
+                            help='复现每次取尽该仓全部就绪空箱的规则')
     parser.add_argument('--pool-max',type=int)
     parser.add_argument('--objective-mode',choices=('total_cost','transport','min_pool'),
                         help='正式求解使用 total_cost，其余选项用于诊断')
@@ -189,6 +194,8 @@ def main(argv=None):
     options=dict(config.get('no_batch_options',{}))
     if args.free_assignment is not None:
         options['free_assignment'] = args.free_assignment
+    if args.partial_collection is not None:
+        options['partial_collection'] = args.partial_collection
     for arg,key in (('pool_max','pool_max'),('objective_mode','objective'),('transport_budget','transport_budget'),('e1_max_trips','e1_max_trips_per_vehicle')):
         if getattr(args,arg) is not None:options[key]=getattr(args,arg)
     if args.frontier or args.pool_caps:

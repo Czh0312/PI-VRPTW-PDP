@@ -135,7 +135,10 @@ def load(path, model=6):
     config, fleet = load_routing_case(path, model=model, use_pool_config=False)
     # Keep the operating day anchored at 07:00, even under staggered release.
     config['no_work_window'] = False
-    if model != 6:
+    if model == 6:
+        # V1–V5 used mandatory collection. New comparisons opt in per arm.
+        config['no_batch_options'] = dict(config.get('no_batch_options', {}), partial_collection=False)
+    else:
         config['objective_mode'] = 'cost'
     return (load_instance if model == 6 else paper)(config, fleet)
 

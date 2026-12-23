@@ -1,5 +1,57 @@
 # 实验入口
 
+第八阶段 [V14 三进程全量验收](../output/experiments/m6_v14_fair_20261219/README.md)保持数学模型、6 秒总预算和 3 秒运费上限不变。[运行入口](joint_assignment/run_v14.py)在同一批中独立启动三种方法。[搜索实现](joint_assignment/v14_search.py)在满箱池纯运费构造中按实际路线费用提前排除劣解，并将原导出预留的 0.15 秒仅用于末轮调度。
+
+[主验收复核](joint_assignment/audit_v14.py)检查全部原始事件、阶段预算、候选与费用。[等待试验](joint_assignment/v14_pressure.py)对 14 组历史任务独立复测，见[额外等待报告](../output/experiments/m6_v14_load_20261219/README.md)。[冻结判断](joint_assignment/report_v14.py)比较两份已复核记录。[绘图程序](joint_assignment/plot_v14.py)输出节省率和三组重点任务的计时图。[测试](../tests/routing/test_v14.py)覆盖平价筛选、车队状态隔离、截止时刻和异常记录。
+
+## V13 实验
+
+第八阶段 [V13 三进程复验](../output/experiments/m6_v13_reclaim_20261219/README.md)使用[复验入口](joint_assignment/v13_reclaim.py)重跑全部 1,260 组的正序和逆序。[调度搜索](joint_assignment/v13_search.py)为跨仓配对和末轮调度分别留出时间，按所有保留排程优化后的总成本决选。复验版仅在本次求解内复用完全相同的时刻表，提前释放重复排程的末轮预留。[首版入口](joint_assignment/run_v13.py)和[首版结果](../output/experiments/m6_v13_fair_20261219/README.md)独立保留。
+
+[复核程序](joint_assignment/audit_v13.py)校验三种方法的逐批启动、各阶段截止时刻、候选决选及车辆和库存记录。[绘图程序](joint_assignment/plot_v13.py)输出分层节省率与阶段耗时。[三进程复查](joint_assignment/v13_recheck.py)对两版出现截断的基础输入[重跑全部箱池档位](../output/experiments/m6_v13_recheck_20261219/README.md)。[额外等待试验](joint_assignment/v13_pressure.py)单列[历史异常的复测结果](../output/experiments/m6_v13_load_20261219/README.md)。复现命令见各自报告，边界检查见 [V13 测试](../tests/routing/test_v13.py)。
+
+## V12 实验
+
+第八阶段 [V12 三进程公平验收](../output/experiments/m6_v12_fair_20261218/README.md)将三种方法放在同批独立进程中，从原始输入重跑 1,260 组的正序和逆序。[运行程序](joint_assignment/run_v12.py)固定负载准入、启动、轮换和计时。[求解程序](joint_assignment/v12_search.py)将独立运费分仓及末轮调度计入同一预算。[复核程序](joint_assignment/audit_v12.py)核对每次运费决策、候选、库存、终解以及工作量。[绘图程序](joint_assignment/plot_v12.py)输出分层节省率和紧张运力 50 单耗时。
+
+[额外等待试验](joint_assignment/v12_pressure.py)与[预留时间调整](joint_assignment/v12_reserve.py)针对 V11 的 6 组截断任务。[异常复验](joint_assignment/v12_recheck.py)独立重跑正式验收中的 13 组异常，比较候选分别优化再决选的影响。补测不覆盖主验收。复现和核对命令见各自报告及[测试](../tests/routing/test_v12.py)。
+
+## V11 及此前实验
+
+第八阶段 [V11 双候选分仓与同仓调度验收](../output/experiments/m6_joint_v11_acceptance_20261218/README.md)从头重跑 980 组联合优化的正序和逆序。[运行程序](joint_assignment/run_v11.py)在同一 6 秒内调用[联合搜索](joint_assignment/v11_search.py)、[备用分仓生成](joint_assignment/v11_proposal.py)与[配对和出发顺序优化](joint_assignment/v11_pairs.py)。[复核程序](joint_assignment/audit_v11.py)对照上一轮联合终解及先分仓终解，[分步图](../output/experiments/m6_joint_v11_acceptance_20261218/candidates.png)与[同仓调度图](../output/experiments/m6_joint_v11_acceptance_20261218/dispatch.png)由[绘图程序](joint_assignment/plot_v11.py)生成。
+
+[候选预试验](../output/experiments/m6_joint_v11_20261218/README.md)和[构造暂停试验](../output/experiments/m6_v11_pressure_20261218/README.md)分开报告。[逐组派单程序](joint_assignment/guard_v11.py)在同预算下对 170 组做[负载复验](../output/experiments/m6_v11_guard_20261218/README.md)。[锁仓对照程序](joint_assignment/v11_control.py)给原先分仓方案加入相同的末轮调度优化，另见[对照敏感性分析](../output/experiments/m6_v11_locked_20261218/README.md)。
+
+第八阶段 [跨规模、跨运力统一验收](../output/experiments/m6_joint_panel_20261218/README.md)覆盖 1,260 组开发算例，每轮分别检查固定最近仓、先分仓后调度和联合优化。[运行入口](joint_assignment/panel_acceptance.py)复用三个已验收分组的归档，其余 3,080 个任务按方向从头运行。[分仓与调度](joint_assignment/panel_search.py)共用 6 秒预算。[整体验收](joint_assignment/audit_panel_acceptance.py)从原始路线重建两轮配对、费用、负载与回归清单。[分组图](joint_assignment/plot_panel_acceptance.py)取两轮中较低的节省率。[计时复验](joint_assignment/recheck_panel_time.py)另跑 49 个波动任务，[单独报告](../output/experiments/m6_panel_retest_20261218/README.md)并保留正式成绩。
+
+第八阶段 [20 单最近仓的五组回归修复](../output/experiments/m6_nearest_refine_20261218/README.md)保留上轮补解流程，再[联动生成送货和提前回收方案](joint_assignment/turnover_search.py)，在同一时钟内选择总成本较低的可行解。[运行程序](joint_assignment/nearest_refine.py)重跑普通运力 20 单固定最近仓的正逆序各 140 组。[复核程序](joint_assignment/audit_nearest_refine.py)同时对照本次重算的上一版、其归档终解与工作量，以及历史 V1 路线。
+
+第八阶段 [20 单固定最近仓补解](../output/experiments/m6_nearest_recovery_20261218/README.md)覆盖普通运力下 35 份开发输入的全部四档箱池。[求解和三进程派单](joint_assignment/nearest_recovery.py)在同一组 6 秒内保留 V5 已得方案，缺少初解时从原 M6 构造候选，重新安排清洗库存和一级车辆停靠。[复核程序](joint_assignment/audit_nearest_recovery.py)独立回放 V5、各入选候选与终解，并在求解后核对 V1 历史记录。
+
+第八阶段 [50 单运费分仓稳定性复验](../output/experiments/m6_freight_stable_20261218/README.md)保持 V10 联合算法和 V9 锁仓调度不变。[运费分仓](joint_assignment/stable_freight.py)用固定搜索配额替换按时间推进的构造和降温。[三进程入口](joint_assignment/run_stable_freight.py)独立运行正逆序各 70 次分仓和 280 次锁仓调度。[核验](joint_assignment/audit_stable_freight.py)区分 V10 的节省、新旧先分仓的费用变化和事后逐组取最低价的敏感性分析。[分档费用图](joint_assignment/plot_stable_freight.py)只比较两版先分仓后调度。
+
+第八阶段 [V10 双候选分仓验收](../output/experiments/m6_joint_v10_20261217/README.md)继续使用 [fair_panel](joint_assignment/fair_panel.py) 的两轮独立运费分仓，在[三进程入口](joint_assignment/run_retained.py)中运行 [V10 联合优化](joint_assignment/retained_search.py)和原 V9 先分仓后调度。V10 首次排车时保留成本最低的两套不同分仓，分别改进调度，与同次求解的 V9 方案取优。[逐组复核](joint_assignment/audit_retained.py)同时对照当轮先分仓、上轮先分仓和上轮联合终解。[绘图入口](joint_assignment/plot_retained.py)展示原 7 组的改善过程和全量计时分布。
+
+V10 的两次计时复验分别保存。[调整派单](joint_assignment/guard_retained.py)让 80% 箱池独占批次，[首次复验](../output/experiments/m6_joint_v10_guarded_20261217/README.md)仍有截断。[三进程复用计算](joint_assignment/run_cached.py)在[单次求解内](joint_assignment/cache_retained.py)复用二级路线和时间窗等计算。[复验检查](joint_assignment/audit_guard_retained.py)将[复验结果](../output/experiments/m6_joint_v10_cached_20261218/README.md)与原试验的候选、阶段快照、工作量和终解逐组对照。每次复验都从头运行正逆序共 560 次联合优化，沿用并重新核验原试验的先分仓对照。
+
+第八阶段 [V9 同预算比较与逐组分析](../output/experiments/m6_fair_v9_20261217/README.md)在普通运力和多箱 50 单的 280 组上比较两种方法。[fair_panel](joint_assignment/fair_panel.py) 正逆序分别重算运费分仓。[run_fair](joint_assignment/run_fair.py) 对每个箱池档位全额计入分仓时间和工作量，运行 [V9 固定分仓调度](joint_assignment/locked_repair.py) 与原版 V9 联合搜索。[audit_fair](joint_assignment/audit_fair.py) 核对逐单归属、两周期可行性、成本与用时。[逐组回放](joint_assignment/probe_fair.py)和[两套候选分仓的补充计时试验](joint_assignment/check_shortlist.py)独立于正式成绩。
+
+第八阶段 [V9 退步修复与负载控制](../output/experiments/m6_joint_repair_20261217/README.md)在 [V8 终解上继续搜索](joint_assignment/repair_search.py)，检查更深的补货方案、不同时窗的分仓及[跨仓换单后的重新配对](joint_assignment/repair_pairs.py)。[run_repair](joint_assignment/run_repair.py) 按负载派发 280 组联合优化任务，正逆序各一轮，持续过载时保留进度。[audit_repair](joint_assignment/audit_repair.py) 独立复核两周期可行性、成本、工作量和派单顺序。[候选深度诊断](joint_assignment/probe_repair.py)和[一级车辆时间线](joint_assignment/plot_repair.py)单独读取归档，供事后分析。
+
+第八阶段 [V8 二级配对与出车顺序](../output/experiments/m6_joint_vans_20261217/README.md)沿用 V7 的分仓、一级车分路和分批回收候选。[run_vans](joint_assignment/run_vans.py) 在普通运力与多箱 50 单的 280 组开发输入上，按正逆两序分别运行联合优化和付费锁仓调度。[van_dispatch](joint_assignment/van_dispatch.py) 统一候选数，[van_queue](joint_assignment/van_queue.py) 调整同仓配对与车次，[van_screen](joint_assignment/van_screen.py) 筛选交接和洗箱时刻。[audit_vans](joint_assignment/audit_vans.py) 独立复验各阶段保留方案、两周期台账和终解指纹。
+
+计时复核分开保存。[verify_van_timing](joint_assignment/verify_van_timing.py) 重跑全部异常及目标 6 组，[guarded_vans](joint_assignment/guarded_vans.py) 重新运行全部 280 组，按批记录启动前负载与等待。见[计时异常复核](../output/experiments/m6_vans_timing_20261217/README.md)和[全量独立验收](../output/experiments/m6_vans_guarded_20261217/README.md)。
+
+第八阶段 [V7 一级运输、回收与同分仓调度](../output/experiments/m6_joint_routes_20261217/README.md)重点复核 37 组持续更贵的开发算例。用 [run_routes](joint_assignment/run_routes.py) 在 280 组上两次从头运行 [route_search](joint_assignment/route_search.py)，用 [probe_routes](joint_assignment/probe_routes.py) 检查先分仓也获得新增调度步骤后的结果。[audit_routes](joint_assignment/audit_routes.py) 独立校验各阶段保留的完整方案和洗箱台账。[guard_routes](joint_assignment/guard_routes.py) 单独检验计时余量，保留原始超时记录。
+
+第八阶段[普通运力和多箱 180 组成本诊断](../output/experiments/m6_joint_gap_20261217/README.md)使用 [gap_panel](joint_assignment/gap_panel.py) 统一部分回收规则，重做 280 组对照。[run_gap](joint_assignment/run_gap.py) 和 [repeat_gap](joint_assignment/repeat_gap.py) 按逆序、正序分别运行 [V6 联合搜索](joint_assignment/gap_search.py)。[audit_gap](joint_assignment/audit_gap.py) 核验路线并[重建 V5 分仓筛选](joint_assignment/diagnose_gap.py)。[满箱池补充实验及剩余 37 组](../output/experiments/m6_joint_full_20261217/README.md)由 [run_full_load](joint_assignment/run_full_load.py) 执行，[audit_full_load](joint_assignment/audit_full_load.py) 按箱池档位汇总，未逐组择优。
+
+第八阶段[整仓全取与部分回收](../output/experiments/m6_partial_20261217/README.md)使用 [compare_collection](joint_assignment/compare_collection.py) 在同样的 V5 三进程预算下交错求解 1,260 组联合优化任务。[audit_collection](joint_assignment/audit_collection.py) 复核两周期库存和成本，逐仓记录取箱前后的库存，并交叉验证两种回收规则。
+
+第八阶段 [V5 三进程统一验收与冻结评估](../output/experiments/m6_strict_v5_acceptance_20261217/README.md)覆盖普通运力、紧张运力和多箱的 315 份开发输入。用 [acceptance_panel](joint_assignment/acceptance_panel.py) 核实输入并准备首阶段，用 [run_acceptance](joint_assignment/run_acceptance.py) 执行三策略四档两轮验收，用 [audit_acceptance](joint_assignment/audit_acceptance.py) 核对初解、终解、锁仓、库存和计时。原有 50 单紧张运力两策略沿用 V5 原入口，其他任务的适配见 [acceptance_search](joint_assignment/acceptance_search.py)。
+
+M6 最终解稳定性实验使用 [compare_search](joint_assignment/compare_search.py) 同机交错运行 V4b 和 V5。用 [search_control_run](joint_assignment/search_control_run.py) 单独复验三进程 V5，再用 [audit_search](joint_assignment/audit_search.py) 核对严格两级交接、初解和终解、阶段成本及计时。[23 组历史负收益、复跑和复核命令](../output/experiments/m6_strict_v5_20261217/README.md)覆盖同一批 35 个 50 单开发例。
+
 M6 初解稳定性对照从 [compare_stability](joint_assignment/compare_stability.py) 进入。[V4 初解构造](joint_assignment/stable_seed.py)按波次定额筛选，保留原有求解预算。[逐单回放](joint_assignment/audit_stability.py)同时核验初解和最终方案。[重复实验、逐对结果与复核命令](../output/experiments/m6_strict_v4_20261216/README.md)
 
 最紧一级运力下的 50 单调度改进从 [compare_reuse](joint_assignment/compare_reuse.py) 进入。[调度器](joint_assignment/dispatch_v3.py)按波次重建补货与回收路线，[库存检查](joint_assignment/wash_schedule.py)联动装车和清洗。[开发集扩展](joint_assignment/development_reuse.py)沿用同一方法。[报告和复核命令](../output/experiments/m6_strict_v3_20261216/README.md)

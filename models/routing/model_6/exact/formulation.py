@@ -412,7 +412,10 @@ def build_model(problem, *, deadline=None, verbose=False, compact_e2=None, reuse
         m.ge(ready[o.id], times['e2'][o.id, 'p'] + offset('pickup_to_ready'))
         m.ge(times['e1'][o.id,'p'], ready[o.id])
         m.ge(clean[o.id], times['e1'][o.id, 'p'] + offset('ready_to_clean'))
-    _collect_all_ready(m, problem, routes['e1'], times['e1'], ready, H, assignment)
+    # Coverage chooses a single pickup for each whole order. The per-order
+    # release constraint above and the route loads suffice for partial pickup.
+    if not problem.partial_collection:
+        _collect_all_ready(m, problem, routes['e1'], times['e1'], ready, H, assignment)
     links = {(a.id,b.id):m.var(f'reuse_{a.id}_{b.id}') for a in problem.orders for b in problem.orders
              if a.id != b.id and physical['orders'][a.id]['clean_lb']<=physical['orders'][b.id]['issue_ub']}
     # One binary arc orders the two trips in time. Integer flow counts

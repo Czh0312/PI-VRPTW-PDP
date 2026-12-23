@@ -368,13 +368,13 @@ def reuse_network(problem, groups, path, release, final_start, deadlines, patter
                                        peak, (1, 0)))]
     supply = {e['site_id']: e['start'] + problem.service(e['site_id'])
               for trip in reversed(trips) for e in trip['events'] if e['kind'] == 'd'}
-    # A precomputed column must collect the entire stock available at its
-    # pickup tick, even when retiming has moved a second van return earlier.
+    # Retiming can move other returns before the proposed partial pickup.
     for site, count, take in stops:
         released = {e['order_id'] for trip in profiles[site].shift(supply[site])
                     if trip['return_complete'] <= take
                     for e in trip['events'] if e['kind'] == 'p'}
-        if released != {oid for _, _, oid in profiles[site].returns[:count]}:
+        chosen = {oid for _, _, oid in profiles[site].returns[:count]}
+        if not chosen <= released or (not problem.partial_collection and chosen != released):
             return []
     for i, s in enumerate(path):
         profile = profiles[s]

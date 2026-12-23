@@ -274,8 +274,8 @@ def test_migrate_consolidated_single_batch_schedule():
     assert new.operating_policy.repeat_interval == 1440
 
 
-def test_pickup_must_include_every_box_unloaded_by_its_start():
-    p=tiny()
+def test_full_collection_must_include_every_box_unloaded_by_its_start():
+    p=tiny().with_options(partial_collection=False)
     state=State(dict(e1=[Route('e1','D',0,[('a','d'),('b','d')]),
                         Route('e1','D',0,[('a','p')]),Route('e1','D',0,[('b','p')])],
                      e2=[Route('e2','S',0,[('a','d'),('a','p'),('b','d'),('b','p')])]))
@@ -291,10 +291,12 @@ def test_pickup_must_include_every_box_unloaded_by_its_start():
     assert 'E1_INCOMPLETE_COLLECTION' in codes(audit_solution(p, result))
 
 
-def test_exact_rejects_partial_pickup_but_allows_a_later_van_return():
+@pytest.mark.parametrize('partial', [False, True])
+def test_exact_pickup_of_two_orders_from_same_or_later_van(partial):
     from models.routing.model_6.exact.formulation import build_model
-    p = tiny()
-    for joint, feasible in [(True, False), (False, True)]:
+    from models.routing.model_6.exact.solution import extract_solution
+    p = tiny().with_options(partial_collection=partial)
+    for joint, feasible in [(True, partial), (False, True)]:
         model, ctx = build_model(p)
         for layer in ('e1', 'e2'):
             for i, route in enumerate(ctx['routes'][layer]):
@@ -306,6 +308,12 @@ def test_exact_rejects_partial_pickup_but_allows_a_later_van_return():
                     model.eq(variable, int(i == trip))
         raw = model.solve('gurobi', 10)
         assert raw['status'] == ('OPTIMAL' if feasible else 'INFEASIBLE'), raw['status']
+        if feasible:
+            result = extract_solution(ctx,raw['x'])
+            assert audit_solution(p,result)['valid']
+            if joint:
+                legacy = p.with_options(partial_collection=False)
+                assert 'E1_INCOMPLETE_COLLECTION' in codes(audit_solution(legacy,result))
 
 
 def test_cli_saves_frontier_and_does_not_stop_on_unknown(monkeypatch,tmp_path):

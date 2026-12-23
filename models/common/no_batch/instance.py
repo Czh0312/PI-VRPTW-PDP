@@ -111,12 +111,16 @@ class NoBatchInstance:
         self.multi_box = self.total != self.order_count
         self.options = dict(options or {})
         permitted = {'pool_max', 'objective', 'transport_budget', 'e1_distance_cost', 'e2_distance_cost',
-                     'e1_max_trips_per_vehicle', 'free_assignment'}
+                     'e1_max_trips_per_vehicle', 'free_assignment', 'partial_collection'}
         if set(self.options)-permitted:
             raise ValueError(f'Unknown M6 options: {sorted(set(self.options)-permitted)}')
         self.free_assignment = self.options.get('free_assignment', False)
         if type(self.free_assignment) is not bool:
             raise ValueError('free_assignment must be boolean')
+        # Pickup quantities are sums of whole orders, including multi-box orders.
+        self.partial_collection = self.options.setdefault('partial_collection', True)
+        if type(self.partial_collection) is not bool:
+            raise ValueError('partial_collection must be boolean')
         self.pool_max = integer(self.options.get('pool_max', self.total), 'pool_max')
         self.objective_mode = self.options.get('objective', 'total_cost' if economic_config else 'transport')
         if self.objective_mode not in ('total_cost', 'transport', 'min_pool'):

@@ -48,7 +48,7 @@ def _batches(problem, by_window):
 
 
 def _trucks(problem, orders, kind, max_sites):
-    """Pack nearby sites into one trip. Never split a ready collection."""
+    """Pack nearby sites, splitting a pickup only between whole orders."""
     f = problem.fleet
     groups = defaultdict(list)
     for o in orders:
@@ -61,12 +61,15 @@ def _trucks(problem, orders, kind, max_sites):
         rows = groups[site]
         w = sum(problem.task(o.id, kind)[1] for o in rows)
         v = sum(o.count for o in rows)*f.container_volume
-        if w > f.e1_weight_cap+1e-7 or v > f.e1_volume_cap+1e-7:
-            if kind == 'p':
+        split_pickup = kind == 'p' and problem.partial_collection
+        if split_pickup or w > f.e1_weight_cap+1e-7 or v > f.e1_volume_cap+1e-7:
+            if kind == 'p' and not split_pickup:
                 return []
-            # Split overloaded outbound sites in due-date order.
+            # Fill any residual payload before opening another truck load.
             for o in rows:
                 _, dw, dv = problem.task(o.id, kind)
+                if dw > f.e1_weight_cap+1e-7 or dv > f.e1_volume_cap+1e-7:
+                    return []
                 if (kg+dw > f.e1_weight_cap+1e-7 or vol+dv > f.e1_volume_cap+1e-7
                         or site not in group and len(group) >= max_sites):
                     loads.append(group)
@@ -251,8 +254,17 @@ def _build(problem, waves, max_sites, mode, returns, deadline):
             for optional, _, _, s, units in sorted(ranked):
                 if optional and needed <= 0:
                     break
-                pickup.extend(available[s])
-                needed -= units
+                if problem.partial_collection:
+                    # Leave the unused suffix for a later visit. The last
+                    # wave can split a site's stock over several trucks.
+                    for o in sorted(available[s],key=lambda o:(received[o.id],o.id)):
+                        if needed <= 0:
+                            break
+                        pickup.append(o)
+                        needed -= o.count
+                else:
+                    pickup.extend(available[s])
+                    needed -= units
             if not pickup:
                 continue
         tours = _trucks(problem, pickup, 'p', max_sites)
@@ -267,6 +279,32 @@ def _build(problem, waves, max_sites, mode, returns, deadline):
         done = {o.id for o in pickup}
         pending = [o for o in pending if o.id not in done]
     return state
+
+
+def consolidated_returns(problem, deadline):
+    """Try fewer round trips when one site can contribute to several pickups."""
+    if not problem.partial_collection or not useful(problem) or perf_counter() >= deadline:
+        return
+    waves = _batches(problem, True)
+    if not waves:
+        return
+    # A narrow stop limit can force an extra truck for a nearly empty site.
+    for width in range(5, min(len(problem.satellites), 8)+1):
+        if perf_counter() >= deadline:
+            return
+        state = _build(problem, waves, width, 'fast', 'round', deadline)
+        if state:
+            yield state
+    # Join adjacent windows only within the same release, respecting stock.
+    for k in range(1, len(waves)):
+        if perf_counter() >= deadline:
+            return
+        pair = waves[k-1]+waves[k]
+        if pair[0].release_time != pair[-1].release_time or sum(o.count for o in pair) > problem.pool_max:
+            continue
+        state = _build(problem, waves[:k-1]+[pair]+waves[k+1:], 4, 'fast', 'round', deadline)
+        if state:
+            yield state
 
 
 def release_states(problem, deadline):

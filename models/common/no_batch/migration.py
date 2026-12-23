@@ -8,6 +8,27 @@ from .instance import NoBatchInstance, NoBatchPolicy, VERSION
 from .audit import audit_solution
 
 
+def _pickup_orders(problem, available, quantity):
+    """Match a quantity-only legacy pickup to whole, already unloaded orders."""
+    if problem.boxes(available) == quantity:
+        return available
+    if problem.partial_collection:
+        # One predecessor per reachable quantity. Prefer earlier returns.
+        previous = {0: None}
+        for oid in available:
+            units = problem.order_map[oid].count
+            for n in tuple(previous):
+                if n+units <= quantity:
+                    previous.setdefault(n+units, (n, oid))
+            if quantity in previous:
+                result = []
+                while quantity:
+                    quantity, selected = previous[quantity]
+                    result.append(selected)
+                return result[::-1]
+    raise ValueError('M6 migration cannot match the pickup quantity to available whole orders')
+
+
 def migrate_cycle_result(source, result, *, options=None):
     if source.model_number not in (3, 5) or source.free_assignment:
         raise ValueError('M6 conversion requires a fixed-assignment reusable cycle model')
@@ -54,13 +75,11 @@ def migrate_cycle_result(source, result, *, options=None):
                 event['order_ids']=[o.id for o in fixed.orders if o.satellite==event['site_id'] and o.batch==bid]
             else:
                 event['order_ids']=[]
-    # Allocate identical returned boxes by FIFO, in collection-event order.
+    # Allocate returned orders in collection-event order.
     pickups=sorted((e['start'],t['trip_id'],j,e) for t in new['e1_trips'] for j,e in enumerate(t['events']) if e['kind']=='p')
     for start,_,_,event in pickups:
         available=[oid for when,oid,s in sorted(empty) if when<=start and s==event['site_id'] and oid not in collected]
-        event['order_ids'] = available
-        if problem.boxes(available) != event['quantity']:
-            raise ValueError('M6 migration requires a complete, indivisible pickup at this site')
+        event['order_ids'] = _pickup_orders(problem, available, event['quantity'])
         collected.update(event['order_ids'])
     checked=audit_solution(problem,new)
     if not checked['valid']:

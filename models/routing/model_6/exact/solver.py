@@ -29,6 +29,7 @@ def solve_exact(problem, time_limit=60, seed=42, verbose=False, *, backend='guro
                   e1_trips=[], e2_trips=[], feasible=False)
     info = dict(method='exact', backend=backend, seed=seed, time_limit=time_limit,
                 objective_mode=problem.objective_mode, pool_max=problem.pool_max, free_assignment=problem.free_assignment,
+                partial_collection=problem.partial_collection,
                 restricted_trip_domain=problem.restricted_trip_domain, proven_optimal=False,
                 proven_infeasible=False)
     result['info'] = info
